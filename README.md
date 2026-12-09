@@ -85,6 +85,18 @@
 - **Android**（手机 / 平板 / Android TV / Android Auto 车机）—— 完整能力：播放、媒体通知 / 灵动岛歌词 / 状态栏歌词等系统级功能
 - **Windows 桌面端** —— 联网能力：数据匹配 / 批量匹配 / 批量刷新 / 文件夹视图 / 歌词读写等服务端增强功能（需配合 NAS 上的 FnMusicEnhance）
 
+## macOS 安装与首次启动
+
+打开 dmg 或解压 zip，将「飞牛音乐.app」拖入「应用程序」文件夹。
+
+macOS 安装包尚未签名公证。若系统阻止启动，或右键「打开」仍无法运行，确认安装包来自本仓库的 [Releases](https://github.com/qbmzc/FeiNiuMusic/releases) 后，打开「终端」执行：
+
+```bash
+sudo xattr -rd com.apple.quarantine "/Applications/飞牛音乐.app"
+```
+
+按提示输入 Mac 登录密码（输入时不会显示字符），完成后重新打开应用。该命令仅移除「飞牛音乐.app」及其内部文件的隔离标记；若安装在其他位置，请替换命令中的应用路径。
+
 ## Android Auto 支持
 
 飞牛音乐通过 `audio_service` 注册系统 MediaSession / MediaBrowserService，
