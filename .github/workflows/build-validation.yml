@@ -59,7 +59,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: flutter pub get --enforce-lockfile
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
       - run: flutter precache --android
       - name: Configure existing Android signing
         env:
@@ -111,7 +113,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - run: flutter pub get --enforce-lockfile
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
       - run: flutter precache --android
       - name: Configure existing Android signing
         env:
@@ -161,7 +165,9 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - run: flutter pub get --enforce-lockfile
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
       - name: Build and package preview
         shell: pwsh
         run: |
@@ -190,7 +196,9 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - run: flutter pub get --enforce-lockfile
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
       - name: Build and package preview
         run: |
           flutter build macos --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
@@ -222,7 +230,9 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - run: flutter pub get --enforce-lockfile
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
       - name: Build unsigned iOS preview
         run: |
           flutter build ios --release --no-codesign --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
