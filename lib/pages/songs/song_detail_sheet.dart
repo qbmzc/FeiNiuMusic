@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../../app/router/app_page_route.dart';
 import '../../app/services/feiniu/api_client.dart';
 import '../../app/services/feiniu/track_service.dart';
+import '../../app/services/feiniu/folder_service.dart';
 import '../../app/services/feiniu/transcode_service.dart';
 import '../../app/services/player/player_engine.dart';
 import '../../app/services/player_service.dart';
@@ -16,6 +17,7 @@ import '../../app/state/song_state.dart';
 import '../../components/common/app_list_tile.dart';
 import '../../components/dialog/app_dialog.dart';
 import '../../components/feedback/app_toast.dart';
+import '../library/folders_page.dart';
 import '../library/library_detail_pages.dart';
 import '../library/playlists_page.dart';
 import '../player/widgets/player_bottom_panel.dart';
@@ -28,7 +30,6 @@ class SongDetailSheet extends StatefulWidget {
   final VoidCallback? onDeleted;
   final ValueChanged<String>? onOpenArtist;
   final ValueChanged<String>? onOpenAlbum;
-  final VoidCallback? onOpenPlayerAppearanceSettings;
 
   /// 额外操作项（如「移出最近播放」），渲染在「添加到歌单」之后。
   /// 由调用方决定是否传，避免所有入口都显示。
@@ -48,7 +49,6 @@ class SongDetailSheet extends StatefulWidget {
     this.onDeleted,
     this.onOpenArtist,
     this.onOpenAlbum,
-    this.onOpenPlayerAppearanceSettings,
     this.extraActions,
     this.showPlayerControls = false,
   });
@@ -59,6 +59,7 @@ class SongDetailSheet extends StatefulWidget {
 
 class _SongDetailSheetState extends State<SongDetailSheet> {
   bool _deleting = false;
+  bool _openingFolder = false;
 
   @override
   void initState() {
@@ -137,31 +138,81 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
       selectedName = await showModalBottomSheet<String>(
         context: context,
         backgroundColor: Colors.transparent,
-        builder: (context) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(4, 4, 4, 12),
-                  child: Text(
-                    '选择歌手',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                ...names.map(
-                  (name) => ListTile(
-                    leading: const Icon(Icons.person_outline_rounded),
-                    title: Text(name),
-                    onTap: () => Navigator.of(context).pop(name),
-                  ),
-                ),
-              ],
+        builder: (context) {
+          final theme = Theme.of(context);
+          return Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: theme.scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
             ),
-          ),
-        ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+                      child: Text(
+                        '选择歌手',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    ...names.map((name) {
+                      final coverId = widget.song.artistCoverIdForName(name);
+                      final fallback = CircleAvatar(
+                        radius: 22,
+                        backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                        child: Icon(
+                          Icons.person_outline_rounded,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      );
+                      final avatar = coverId == null || coverId.isEmpty
+                          ? fallback
+                          : ClipOval(
+                              child: SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: CachedNetworkImage(
+                                  imageUrl: FeiNiuApiClient.instance.coverUrl(
+                                    coverId,
+                                    size: FeiNiuApiClient.coverRequestSize,
+                                  ),
+                                  httpHeaders:
+                                      FeiNiuApiClient.imageAuthHeaders(),
+                                  fit: BoxFit.cover,
+                                  placeholder: (_, _) => fallback,
+                                  errorWidget: (_, _, _) => fallback,
+                                ),
+                              ),
+                            );
+                      return ListTile(
+                        leading: avatar,
+                        title: Text(
+                          name,
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        onTap: () => Navigator.of(context).pop(name),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       );
     }
     if (selectedName == null || !mounted) return;
@@ -184,6 +235,44 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
           ),
         ),
       );
+    }
+  }
+
+  /// 优先使用歌曲对象和文件夹列表中的已有路径，未命中时再请求 metadata。
+  Future<void> _openSongFolder() async {
+    if (_openingFolder) return;
+    setState(() => _openingFolder = true);
+    try {
+      var path = widget.song.audioPath;
+      path ??= FeiNiuFolderService.instance.findCachedTrackPath(widget.song.id);
+      if (path == null || path.trim().isEmpty) {
+        final metadata = await FeiNiuApiClient.instance.getTrackMetadata(
+          widget.song.id,
+        );
+        path = metadata?.audioSpec?.path;
+      }
+      if (path == null || path.trim().isEmpty) {
+        throw Exception('未找到歌曲文件路径');
+      }
+      if (!mounted) return;
+      final separator = path.lastIndexOf('/');
+      final folderPath = separator <= 0 ? '/' : path.substring(0, separator);
+      final navigator = Navigator.of(context);
+      navigator.pop();
+      await navigator.push(
+        MaterialPageRoute(
+          builder: (_) => FoldersPage(initialPath: folderPath),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        error.toString().replaceFirst('Exception: ', ''),
+        type: ToastType.error,
+      );
+    } finally {
+      if (mounted) setState(() => _openingFolder = false);
     }
   }
 
@@ -321,6 +410,19 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: '打开所在文件夹',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _openingFolder ? null : _openSongFolder,
+                      icon: _openingFolder
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.folder_open_rounded),
+                    ),
                   ],
                 ),
               ),
@@ -334,7 +436,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ],
               AppListTile(
                 leading: const Icon(Icons.queue_play_next),
-                title: '下一首播放',
+                title: '下首播放',
                 onTap: () async {
                   final api = FeiNiuApiClient.instance;
                   final streamUrl = api.baseUrl.isNotEmpty
@@ -349,7 +451,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ),
               AppListTile(
                 leading: const Icon(Icons.add_to_photos_outlined),
-                title: '添加到歌单',
+                title: '加到歌单',
                 onTap: () async {
                   await showAddToPlaylistDialog(context, songIds: [song.id]);
                   if (!context.mounted) return;
@@ -358,7 +460,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
               ),
               AppListTile(
                 leading: const Icon(Icons.edit_outlined),
-                title: '编辑歌曲信息',
+                title: '编辑歌曲',
                 onTap: () async {
                   final nav = Navigator.of(context);
                   nav.pop(); // 关闭详情 sheet
@@ -373,16 +475,6 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
                 },
               ),
               if (widget.extraActions != null) ...widget.extraActions!,
-              if (widget.onOpenPlayerAppearanceSettings != null)
-                AppListTile(
-                  leading: const Icon(Icons.tune_rounded),
-                  title: '播放器界面设置',
-                  onTap: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    widget.onOpenPlayerAppearanceSettings?.call();
-                  },
-                ),
               AppListTile(
                 leading: Icon(
                   Icons.delete_outline_rounded,
