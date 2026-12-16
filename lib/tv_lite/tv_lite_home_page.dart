@@ -6,21 +6,21 @@ import 'package:flutter/services.dart';
 
 import '../app/services/debug_log_service.dart';
 import '../app/services/feiniu/api_client.dart';
-import '../app/services/feiniu/api_models.dart';
-import '../app/services/feiniu/playlist_service.dart';
 import '../app/services/player_service.dart';
 import '../app/state/song_state.dart';
 import '../components/dialog/debug_log_qr_dialog.dart';
+import 'tv_lite_collections.dart';
 import 'tv_lite_diagnostics.dart';
 import 'tv_lite_focusable.dart';
 import 'tv_lite_player_page.dart';
-import 'tv_lite_playlists.dart';
 import 'tv_lite_song_list.dart';
 
 enum _Section {
   recent('最近播放', Icons.history_rounded),
   favorites('我的收藏', Icons.favorite_rounded),
   playlists('歌单', Icons.queue_music_rounded),
+  albums('专辑', Icons.album_rounded),
+  artists('歌手', Icons.person_rounded),
   all('全部歌曲', Icons.library_music_rounded);
 
   const _Section(this.label, this.icon);
@@ -55,7 +55,11 @@ class _TvLiteHomePageState extends State<TvLiteHomePage> {
     ),
   };
 
-  Future<List<FeiNiuPlaylist>>? _playlists;
+  late final Map<_Section, TvLitePaged<TvLiteCollection>> _collections = {
+    _Section.playlists: tvLitePlaylists(),
+    _Section.albums: tvLiteAlbums(),
+    _Section.artists: tvLiteArtists(),
+  };
 
   final Map<_Section, FocusNode> _sectionNodes = {
     for (final section in _Section.values)
@@ -71,6 +75,9 @@ class _TvLiteHomePageState extends State<TvLiteHomePage> {
   @override
   void dispose() {
     for (final controller in _songs.values) {
+      controller.dispose();
+    }
+    for (final controller in _collections.values) {
       controller.dispose();
     }
     for (final node in _sectionNodes.values) {
@@ -116,29 +123,24 @@ class _TvLiteHomePageState extends State<TvLiteHomePage> {
     );
   }
 
-  void _openPlaylist(FeiNiuPlaylist playlist) {
+  void _openCollection(TvLiteCollection collection) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        settings: const RouteSettings(name: '歌单'),
-        builder: (_) => TvLitePlaylistPage(playlist: playlist, onPlay: _play),
+        settings: RouteSettings(name: _section.label),
+        builder: (_) =>
+            TvLiteCollectionPage(collection: collection, onPlay: _play),
       ),
     );
   }
 
-  void _reloadPlaylists() {
-    setState(() {
-      _playlists = FeiNiuPlaylistService.instance.getPlaylistList();
-    });
-  }
-
   Widget _buildContent() {
-    if (_section == _Section.playlists) {
-      final playlists = _playlists ??= FeiNiuPlaylistService.instance
-          .getPlaylistList();
-      return TvLitePlaylistList(
-        playlists: playlists,
-        onRetry: _reloadPlaylists,
-        onOpen: _openPlaylist,
+    final collections = _collections[_section];
+    if (collections != null) {
+      return TvLiteCollectionList(
+        key: ValueKey(_section),
+        controller: collections,
+        emptyText: '还没有${_section.label}',
+        onOpen: _openCollection,
       );
     }
     return TvLiteSongList(

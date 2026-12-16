@@ -2,6 +2,7 @@ import 'package:feiniu_music/app/services/feiniu/api_models.dart';
 import 'package:feiniu_music/app/services/lyrics/lyrics_service.dart';
 import 'package:feiniu_music/app/services/player_service.dart';
 import 'package:feiniu_music/app/state/song_state.dart';
+import 'package:feiniu_music/tv_lite/tv_lite_collections.dart';
 import 'package:feiniu_music/tv_lite/tv_lite_focusable.dart';
 import 'package:feiniu_music/tv_lite/tv_lite_player_page.dart';
 import 'package:feiniu_music/tv_lite/tv_lite_queue_page.dart';
@@ -169,6 +170,94 @@ void main() {
       expect(songs.hasMore, isTrue);
       expect(songs.songs.length, lessThan(100));
       songs.dispose();
+    });
+  });
+
+  group('TvLiteCollectionList', () {
+    testWidgets('opens the chosen album and hides empty track counts', (
+      tester,
+    ) async {
+      final albums = TvLitePaged<TvLiteCollection>((page, size) async {
+        return FeiNiuPageData(
+          list: [
+            for (var i = 0; i < 3; i++)
+              TvLiteCollection(
+                name: 'Album $i',
+                trackCount: i,
+                tracks: _pagedLoader(i),
+              ),
+          ],
+          total: 3,
+        );
+      });
+      TvLiteCollection? opened;
+      await tester.pumpWidget(
+        _host(
+          TvLiteCollectionList(
+            controller: albums,
+            emptyText: '还没有专辑',
+            onOpen: (collection) => opened = collection,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('0 首'), findsNothing);
+      expect(find.text('2 首'), findsOneWidget);
+      await tester.tap(find.text('Album 1'));
+      expect(opened?.name, 'Album 1');
+      albums.dispose();
+    });
+
+    testWidgets('shows the empty text when there is nothing', (tester) async {
+      final artists = TvLitePaged<TvLiteCollection>(
+        (page, size) async => const FeiNiuPageData(list: [], total: 0),
+      );
+      await tester.pumpWidget(
+        _host(
+          TvLiteCollectionList(
+            controller: artists,
+            emptyText: '还没有歌手',
+            onOpen: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('还没有歌手'), findsOneWidget);
+      artists.dispose();
+    });
+
+    testWidgets('collection page focuses the first song and plays the row', (
+      tester,
+    ) async {
+      final calls = <int>[];
+      List<SongEntity>? playedQueue;
+      int? playedIndex;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TvLiteCollectionPage(
+            collection: TvLiteCollection(
+              name: 'Album X',
+              tracks: _pagedLoader(3, calls: calls),
+            ),
+            onPlay: (queue, index) {
+              playedQueue = queue;
+              playedIndex = index;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Album X'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+
+      expect(playedIndex, 1);
+      expect(playedQueue, hasLength(3));
+      expect(calls, [1]);
     });
   });
 

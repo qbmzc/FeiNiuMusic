@@ -10,17 +10,19 @@ import '../app/state/song_state.dart';
 import 'tv_lite_focusable.dart';
 import 'tv_lite_widgets.dart';
 
-typedef TvLiteTrackPageLoader =
-    Future<FeiNiuPageData<FeiNiuTrack>> Function(int page, int size);
+typedef TvLitePageLoader<T> =
+    Future<FeiNiuPageData<T>> Function(int page, int size);
 
-/// 分页歌曲数据：首屏加载一页，列表滚到末尾附近再拉下一页。
-class TvLitePagedSongs extends ChangeNotifier {
-  TvLitePagedSongs(this._loader, {this.pageSize = 100});
+typedef TvLiteTrackPageLoader = TvLitePageLoader<FeiNiuTrack>;
 
-  final TvLiteTrackPageLoader _loader;
+/// 分页数据：首屏加载一页，列表滚到末尾附近再拉下一页。
+class TvLitePaged<T> extends ChangeNotifier {
+  TvLitePaged(this._loader, {this.pageSize = 100});
+
+  final TvLitePageLoader<T> _loader;
   final int pageSize;
 
-  List<SongEntity> _songs = const [];
+  List<T> _items = const [];
   int _total = 0;
   int _page = 0;
   bool _loadedOnce = false;
@@ -28,11 +30,11 @@ class TvLitePagedSongs extends ChangeNotifier {
   Object? _error;
   bool _disposed = false;
 
-  List<SongEntity> get songs => _songs;
+  List<T> get items => _items;
   bool get loading => _loading;
   bool get loadedOnce => _loadedOnce;
   Object? get error => _error;
-  bool get hasMore => !_loadedOnce || _songs.length < _total;
+  bool get hasMore => !_loadedOnce || _items.length < _total;
 
   Future<void> ensureLoaded() async {
     if (_loadedOnce || _loading) return;
@@ -55,19 +57,16 @@ class TvLitePagedSongs extends ChangeNotifier {
     _notify();
     try {
       final data = await _loader(_page + 1, pageSize);
-      final mapped = data.list
-          .map(FeiNiuTrackService.instance.trackToSongEntity)
-          .toList();
       _page++;
-      _songs = [..._songs, ...mapped];
+      _items = [..._items, ...data.list];
       // 服务器 total 偶尔与实际条数不符：拿到空页就视为到底，避免无限请求。
-      _total = mapped.isEmpty ? _songs.length : data.total;
+      _total = data.list.isEmpty ? _items.length : data.total;
       _loadedOnce = true;
       _error = null;
     } catch (e) {
       _error = e;
-      if (kDebugMode) debugPrint('[TvLite] load songs failed: $e');
-      DebugLogService.instance.add('[TvLite] 歌曲加载失败: $e');
+      if (kDebugMode) debugPrint('[TvLite] load page failed: $e');
+      DebugLogService.instance.add('[TvLite] 列表加载失败: $e');
     } finally {
       _loading = false;
       _notify();
@@ -85,8 +84,104 @@ class TvLitePagedSongs extends ChangeNotifier {
   }
 }
 
-/// 歌曲列表：固定行高 + 按需构建，遥控器上下键逐行移动。
-class TvLiteSongList extends StatefulWidget {
+/// 分页歌曲：服务器曲目转成播放用的 [SongEntity]。
+class TvLitePagedSongs extends TvLitePaged<SongEntity> {
+  TvLitePagedSongs(TvLiteTrackPageLoader loader, {super.pageSize})
+    : super((page, size) async {
+        final data = await loader(page, size);
+        return FeiNiuPageData(
+          list: data.list
+              .map(FeiNiuTrackService.instance.trackToSongEntity)
+              .toList(),
+          total: data.total,
+        );
+      });
+
+  List<SongEntity> get songs => items;
+}
+
+/// 分页列表：固定行高 + 按需构建，遥控器上下键逐行移动，接近末尾时拉下一页。
+class TvLitePagedListView<T> extends StatefulWidget {
+  final TvLitePaged<T> controller;
+  final String emptyText;
+  final Widget Function(BuildContext context, List<T> items, int index)
+  itemBuilder;
+
+  const TvLitePagedListView({
+    super.key,
+    required this.controller,
+    required this.emptyText,
+    required this.itemBuilder,
+  });
+
+  @override
+  State<TvLitePagedListView<T>> createState() => _TvLitePagedListViewState<T>();
+}
+
+class _TvLitePagedListViewState<T> extends State<TvLitePagedListView<T>> {
+  static const int _prefetchDistance = 10;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.controller.ensureLoaded());
+  }
+
+  @override
+  void didUpdateWidget(TvLitePagedListView<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      unawaited(widget.controller.ensureLoaded());
+    }
+  }
+
+  void _maybeLoadMore(int index) {
+    final c = widget.controller;
+    if (index < c.items.length - _prefetchDistance) return;
+    if (!c.hasMore || c.loading || c.error != null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(c.loadMore());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final c = widget.controller;
+        final items = c.items;
+        if (items.isEmpty) {
+          if (c.error != null) {
+            return TvLiteMessage(
+              text: '加载失败',
+              actionLabel: '重试',
+              onAction: c.retry,
+            );
+          }
+          if (!c.loadedOnce || c.loading) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return TvLiteMessage(text: widget.emptyText);
+        }
+        final showFooter = c.hasMore || c.error != null;
+        return ListView.builder(
+          padding: const EdgeInsets.fromLTRB(8, 4, 24, 24),
+          itemExtent: TvLiteSongRow.extent,
+          itemCount: items.length + (showFooter ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= items.length) return _Footer(controller: c);
+            _maybeLoadMore(index);
+            return widget.itemBuilder(context, items, index);
+          },
+        );
+      },
+    );
+  }
+}
+
+/// 歌曲列表。
+class TvLiteSongList extends StatelessWidget {
   final TvLitePagedSongs controller;
   final void Function(List<SongEntity> songs, int index) onPlay;
 
@@ -101,78 +196,22 @@ class TvLiteSongList extends StatefulWidget {
   });
 
   @override
-  State<TvLiteSongList> createState() => _TvLiteSongListState();
-}
-
-class _TvLiteSongListState extends State<TvLiteSongList> {
-  static const int _prefetchDistance = 10;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(widget.controller.ensureLoaded());
-  }
-
-  @override
-  void didUpdateWidget(TvLiteSongList oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.controller, widget.controller)) {
-      unawaited(widget.controller.ensureLoaded());
-    }
-  }
-
-  void _maybeLoadMore(int index) {
-    final c = widget.controller;
-    if (index < c.songs.length - _prefetchDistance) return;
-    if (!c.hasMore || c.loading || c.error != null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(c.loadMore());
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (context, _) {
-        final c = widget.controller;
-        final songs = c.songs;
-        if (songs.isEmpty) {
-          if (c.error != null) {
-            return TvLiteMessage(
-              text: '加载失败',
-              actionLabel: '重试',
-              onAction: c.retry,
-            );
-          }
-          if (!c.loadedOnce || c.loading) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return const TvLiteMessage(text: '这里还没有歌曲');
-        }
-        final showFooter = c.hasMore || c.error != null;
-        return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(8, 4, 24, 24),
-          itemExtent: TvLiteSongRow.extent,
-          itemCount: songs.length + (showFooter ? 1 : 0),
-          itemBuilder: (context, index) {
-            if (index >= songs.length) return _Footer(controller: c);
-            _maybeLoadMore(index);
-            return TvLiteSongRow(
-              song: songs[index],
-              index: index,
-              autofocus: widget.autofocusFirst && index == 0,
-              onSelect: () => widget.onPlay(songs, index),
-            );
-          },
-        );
-      },
+    return TvLitePagedListView<SongEntity>(
+      controller: controller,
+      emptyText: '这里还没有歌曲',
+      itemBuilder: (context, songs, index) => TvLiteSongRow(
+        song: songs[index],
+        index: index,
+        autofocus: autofocusFirst && index == 0,
+        onSelect: () => onPlay(songs, index),
+      ),
     );
   }
 }
 
 class _Footer extends StatelessWidget {
-  final TvLitePagedSongs controller;
+  final TvLitePaged<Object?> controller;
 
   const _Footer({required this.controller});
 
