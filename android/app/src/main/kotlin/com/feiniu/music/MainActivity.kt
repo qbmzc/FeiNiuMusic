@@ -78,6 +78,9 @@ class MainActivity : AudioServiceActivity() {
         if (!flutterEngine.plugins.has(CastNetworkPlugin::class.java)) {
             flutterEngine.plugins.add(CastNetworkPlugin())
         }
+        if (!flutterEngine.plugins.has(AppIconPlugin::class.java)) {
+            flutterEngine.plugins.add(AppIconPlugin())
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

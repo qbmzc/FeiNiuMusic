@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../app/router/app_router.dart';
+import '../../app/services/app_icon_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../components/index.dart';
 import '../player/widgets/player_background.dart';
@@ -81,6 +82,16 @@ class _SettingsPageState extends State<SettingsPage> {
                       AppRoutes.appAppearanceSettings,
                     ),
                   ),
+                  if (AppIconService.supported)
+                    AppSettingTile(
+                      leading: const Icon(Icons.apps_rounded),
+                      title: '应用图标',
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.pushNamed(
+                        context,
+                        AppRoutes.appIconSettings,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 16),
