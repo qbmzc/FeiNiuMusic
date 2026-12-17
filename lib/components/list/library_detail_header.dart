@@ -337,7 +337,6 @@ class _PlayingSleeveState extends State<PlayingSleeve>
                     ),
                   ),
                   ),
-                ),
               );
             },
               ),
