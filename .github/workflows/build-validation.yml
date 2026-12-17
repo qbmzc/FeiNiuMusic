@@ -185,6 +185,7 @@ jobs:
     needs: [version, checks]
     runs-on: macos-latest
     timeout-minutes: 60
+    continue-on-error: true
     env:
       VERSION: ${{ needs.version.outputs.version }}
       BUILD_NAME: ${{ needs.version.outputs.build_name }}
@@ -287,14 +288,14 @@ jobs:
           retention-days: 1
 
   publish:
-    # android-tv-lite 不在下面的成功条件里：TV 包失败时其他平台照常发布。
+    # android-tv-lite、macos、ios 不在下面的成功条件里：失败时其他平台照常发布。
+    # GitHub 的 macOS 构建机经常分配不到，排队 15 分钟后任务会被取消。
     needs: [version, android, android-tv-lite, windows, macos, linux, ios]
     if: >-
       always() && !cancelled() &&
       needs.version.result == 'success' &&
       needs.android.result == 'success' &&
       needs.windows.result == 'success' &&
-      needs.macos.result == 'success' &&
       needs.linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -313,7 +314,12 @@ jobs:
           path: dist
       - name: Publish downstream prerelease
         run: |
+          missing=""
+          compgen -G "dist/*MacOS*" >/dev/null || missing="macOS"
+          compgen -G "dist/*iOS*" >/dev/null || missing="${missing:+${missing}、}iOS"
           cat > preview-notes.txt <<EOF_NOTES
+          ${missing:+> 本次没有 $missing 包（构建未完成）。
+          }
           本次预览版主要更新：
 
           - 新增 Linux 桌面端（x64）：支持桌面歌词、系统托盘，安装方法见下方说明。
