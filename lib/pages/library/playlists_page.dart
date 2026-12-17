@@ -426,6 +426,39 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     await _load();
   }
 
+
+  Future<void> _refreshMissingTracks(FeiNiuPlaylist playlist) async {
+    if (!BackendMatchClient.instance.available) {
+      AppToast.show(context, '服务端增强不可达，无法刷新失效歌曲', type: ToastType.error);
+      return;
+    }
+    AppToast.show(context, '正在重新匹配失效歌曲…');
+    try {
+      final result = await BackendMatchClient.instance
+          .refreshMissingPlaylistTracks(playlist.guid);
+      if (!mounted) return;
+      final matched = result['matched'] ?? 0;
+      final ambiguous = result['ambiguous'] ?? 0;
+      final unmatched = result['unmatched'] ?? 0;
+      final cleaned = result['cleaned'] ?? 0;
+      final retained = result['retained'] ?? 0;
+      AppToast.show(
+        context,
+        '刷新完成：成功恢复 $matched 首'
+        '${cleaned > 0 ? '，清理占位歌曲 $cleaned 首' : ''}'
+        '${retained > 0 ? '，$retained 首因仍被其他数据引用而保留' : ''}'
+        '${ambiguous > 0 ? '，有 $ambiguous 首存在多个匹配项' : ''}'
+        '${unmatched > 0 ? '，$unmatched 首仍未找到' : ''}',
+        type: ToastType.success,
+      );
+      await _load(forceRefresh: true);
+    } catch (e) {
+      debugPrint('[PlaylistsPage] refresh missing tracks error: $e');
+      if (!mounted) return;
+      AppToast.show(context, '刷新失效歌曲失败：$e', type: ToastType.error);
+    }
+  }
+
   Future<void> _purgeInvalidTracks(FeiNiuPlaylist playlist) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -461,6 +494,14 @@ class _PlaylistsPageState extends State<PlaylistsPage>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              AppListTile(
+                leading: const Icon(Icons.refresh_rounded),
+                title: '刷新失效歌曲',
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _refreshMissingTracks(playlist);
+                },
+              ),
               AppListTile(
                 leading: const Icon(Icons.cleaning_services_rounded),
                 title: '清除无效歌曲',
@@ -969,6 +1010,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
   late final _loadingMore = createSignal(false);
   late final _songs = createSignal<List<SongEntity>>([]);
   late final _originalSongs = createSignal<List<SongEntity>>([]);
+  late final _playlist = createSignal<FeiNiuPlaylist?>(null);
   late final _showCovers = createSignal(true);
   late final _isSequentialPlay = createSignal(false);
   late final _multiSelect = createSignal(false);
@@ -1093,6 +1135,15 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
   Future<void> _load() async {
     _loading.value = true;
     try {
+      // 歌单封面属于歌单元数据，不能使用首歌曲封面代替。
+      try {
+        final playlists = await _service.getPlaylistList();
+        _playlist.value = playlists
+            .where((playlist) => playlist.guid == widget.playlistId)
+            .firstOrNull;
+      } catch (e) {
+        debugPrint('[PlaylistDetailPage] load playlist cover error: $e');
+      }
       final pageData = await _api.getPlaylistTracks(
         playlistGUID: widget.playlistId,
         page: 1,
@@ -1320,11 +1371,24 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   LibraryDetailHeader(
-                                    artwork: RecordStack(
-                                      songs: _songs.value,
-                                      size: 120,
-                                      placeholderIcon:
-                                          Icons.queue_music_rounded,
+                                    artwork: Center(
+                                      child: _PlaylistCover(
+                                        coverId: _playlist.value?.coverId,
+                                        updatedAt: _playlist.value?.updatedAt,
+                                        size: 120,
+                                        borderRadius: 12,
+                                        playlistName: widget.playlistName,
+                                        placeholder: Container(
+                                          color: Theme.of(context).cardColor,
+                                          alignment: Alignment.center,
+                                          child: Icon(
+                                            Icons.queue_music_rounded,
+                                            size: 42,
+                                            color: Theme.of(context)
+                                                .colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                     title: widget.playlistName,
                                     meta: '$playbackTotal 首',
