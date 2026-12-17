@@ -200,23 +200,15 @@ class _PlayingSleeveState extends State<PlayingSleeve>
                 width: size * 2,
                 height: size * 1.18,
                 child: Center(
-                  // 闭合时唱片盒应位于整个展示区域正中，旋转轴穿过
-                  // 唱片盒中心；展开时再平滑回到以中间铰链为轴的左右布局。
-                  child: Transform.translate(
-                    // 展开时整体向右移动半个封面宽度，使原本位于封面左边缘的铰链
-                    // 移到左右两张图片的中缝；位移与展开进度同步。
-                    offset: Offset(size * .5 * progress, 0),
-                    child: Transform.scale(
+                  // 展示区域与唱片盒使用同一中心；展开时左右面板围绕中间铰链对称展开。
+                  child: Transform.scale(
                       // 未展开时放大到原来的 150%，展开过程中平滑缩回原有尺寸。
                       scale: 1.5 - .62 * progress,
                       child: Transform(
                         // 闭合时绕唱片盒中心旋转；展开后将旋转轴平滑移到
                         // 左右两张图片之间的铰链位置。
-                        alignment: Alignment.lerp(
-                          Alignment.center,
-                          const Alignment(-.5, 0),
-                          progress,
-                        )!,
+                        // 两张面板的铰链位于整体宽度的正中心，旋转轴始终保持居中。
+                        alignment: Alignment.center,
                         transform: tilt,
                         child: SizedBox(
                       width: size * 2,
