@@ -214,6 +214,43 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # 固定 24.04 而不用 latest：构建机的 glibc 版本决定了能在多旧的发行版上运行。
+  linux:
+    needs: [version, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NAME: ${{ needs.version.outputs.build_name }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake ninja-build pkg-config patchelf \
+            libgtk-3-dev libayatana-appindicator3-dev libsqlite3-0
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
+      - name: Build and package preview
+        run: |
+          flutter build linux --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
+            --dart-define="APP_PREVIEW_VERSION=$VERSION"
+          PACKAGE_NAME="FeiNiuMusic-v$VERSION-Linux-x64" bash scripts/package_linux.sh --no-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-linux
+          path: build/packages/FeiNiuMusic-v*-Linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   ios:
     needs: [version, checks]
     runs-on: macos-latest
@@ -251,13 +288,14 @@ jobs:
 
   publish:
     # android-tv-lite 不在下面的成功条件里：TV 包失败时其他平台照常发布。
-    needs: [version, android, android-tv-lite, windows, macos, ios]
+    needs: [version, android, android-tv-lite, windows, macos, linux, ios]
     if: >-
       always() && !cancelled() &&
       needs.version.result == 'success' &&
       needs.android.result == 'success' &&
       needs.windows.result == 'success' &&
-      needs.macos.result == 'success'
+      needs.macos.result == 'success' &&
+      needs.linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -323,7 +361,7 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const names = new Set(['preview-android', 'preview-android-tv-lite', 'preview-windows', 'preview-macos', 'preview-ios']);
+            const names = new Set(['preview-android', 'preview-android-tv-lite', 'preview-windows', 'preview-macos', 'preview-linux', 'preview-ios']);
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               owner: context.repo.owner,
               repo: context.repo.repo,
