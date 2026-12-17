@@ -196,10 +196,13 @@ class _PlayingSleeveState extends State<PlayingSleeve>
                 ..setEntry(3, 2, .0018)
                 // 先绕屏幕竖轴旋转，再俯仰，避免两个角度互相干扰。
                 ..rotateY(_rotationY);
-              return SizedBox(
-                width: size * 2,
-                height: size * 1.18,
-                child: Center(
+              // 先占满父级可用宽度，再将唱片盒展示区域居中；
+              // 避免固定的 2 * size 宽度在父级留白不对称时造成视觉偏移。
+              return Center(
+                child: SizedBox(
+                  width: size * 2,
+                  height: size * 1.18,
+                  child: Center(
                   // 展示区域与唱片盒使用同一中心；展开时左右面板围绕中间铰链对称展开。
                   child: Transform.scale(
                       // 未展开时放大到原来的 150%，展开过程中平滑缩回原有尺寸。
@@ -332,6 +335,7 @@ class _PlayingSleeveState extends State<PlayingSleeve>
                       ),
                     ),
                     ),
+                  ),
                   ),
                 ),
               );
