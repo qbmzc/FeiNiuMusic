@@ -1,0 +1,45 @@
+name: linux-debug
+on:
+  push:
+    branches: [ci/linux-preview]
+permissions:
+  contents: read
+env:
+  FLUTTER_VERSION: 3.50.3
+  PUB_HOSTED_URL: https://pub.flutter-io.cn
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: 1.7.2-preview.0
+      BUILD_NAME: 1.7.2
+      BUILD_NUMBER: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake ninja-build pkg-config patchelf \
+            libgtk-3-dev libayatana-appindicator3-dev libsqlite3-0
+      - uses: subosito/flutter-action@v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
+      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      - run: flutter pub get
+      - name: Build and package preview
+        run: |
+          flutter build linux --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
+            --dart-define="APP_PREVIEW_VERSION=$VERSION"
+          PACKAGE_NAME="FeiNiuMusic-v$VERSION-Linux-x64" bash scripts/package_linux.sh --no-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-linux
+          path: build/packages/FeiNiuMusic-v*-Linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
