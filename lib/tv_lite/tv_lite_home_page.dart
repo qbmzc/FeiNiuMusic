@@ -8,11 +8,11 @@ import '../app/services/debug_log_service.dart';
 import '../app/services/feiniu/api_client.dart';
 import '../app/services/player_service.dart';
 import '../app/state/song_state.dart';
-import '../components/dialog/debug_log_qr_dialog.dart';
 import 'tv_lite_collections.dart';
 import 'tv_lite_diagnostics.dart';
 import 'tv_lite_focusable.dart';
 import 'tv_lite_player_page.dart';
+import 'tv_lite_settings_page.dart';
 import 'tv_lite_song_list.dart';
 
 enum _Section {
@@ -238,8 +238,11 @@ class _Rail extends StatelessWidget {
             _NowPlayingEntry(onOpen: onOpenPlayer),
             const SizedBox(height: 4),
             TvLiteFocusable(
-              onSelect: () => _showDiagnostics(context),
-              child: const _RailLabel(icon: Icons.speed_rounded, label: '诊断'),
+              onSelect: () => _openSettings(context),
+              child: const _RailLabel(
+                icon: Icons.settings_rounded,
+                label: '设置',
+              ),
             ),
           ],
         ),
@@ -308,58 +311,11 @@ class _NowPlayingEntry extends StatelessWidget {
   }
 }
 
-Future<void> _showDiagnostics(BuildContext context) {
-  return showDialog<void>(
-    context: context,
-    routeSettings: const RouteSettings(name: '诊断'),
-    builder: (context) => const _DiagnosticsDialog(),
+Future<void> _openSettings(BuildContext context) {
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      settings: const RouteSettings(name: '设置'),
+      builder: (_) => const TvLiteSettingsPage(),
+    ),
   );
-}
-
-class _DiagnosticsDialog extends StatelessWidget {
-  const _DiagnosticsDialog();
-
-  @override
-  Widget build(BuildContext context) {
-    final diagnostics = TvLiteDiagnostics.instance;
-    final current = diagnostics.snapshot();
-    final last = diagnostics.lastPeriod.value;
-    return AlertDialog(
-      title: const Text('诊断'),
-      content: SizedBox(
-        width: 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('本分钟：${current.describe()}'),
-            if (last != null) ...[
-              const SizedBox(height: 8),
-              Text('上一分钟：${last.describe()}'),
-            ],
-            const SizedBox(height: 12),
-            const Text('每分钟自动记一行到日志，扫码即可在手机上查看。'),
-          ],
-        ),
-      ),
-      actions: [
-        ValueListenableBuilder<bool>(
-          valueListenable: diagnostics.showPerformanceOverlay,
-          builder: (context, show, _) => TextButton(
-            onPressed: () => diagnostics.showPerformanceOverlay.value = !show,
-            child: Text(show ? '关闭帧耗时图' : '显示帧耗时图'),
-          ),
-        ),
-        TextButton(
-          onPressed: () => DebugLogQrDialog.show(context),
-          child: const Text('扫码看日志'),
-        ),
-        TextButton(
-          autofocus: true,
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
-        ),
-      ],
-    );
-  }
 }
