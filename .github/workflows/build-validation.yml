@@ -14,9 +14,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 与上游 build-release / ci 一致：Flutter 3.50.3 stable（上游已为此适配 Android 构建）。
-  FLUTTER_VERSION: 3.50.3
+  # 与上游 build-release / ci 一致：Flutter 3.47.9 stable。
+  FLUTTER_VERSION: 3.47.9
   PUB_HOSTED_URL: https://pub.flutter-io.cn
+  # tool/fetch_p2p_core.dart 用它访问 GitHub API，避免匿名请求被限流。
+  GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
   version:
@@ -59,16 +61,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - run: flutter precache --android
+      - name: Prepare P2P core (all Android ABIs)
+        run: |
+          dart run tool/fetch_p2p_core.dart --target android --arch arm64
+          dart run tool/fetch_p2p_core.dart --target android --arch arm
+          dart run tool/fetch_p2p_core.dart --target android --arch amd64
       - name: Configure existing Android signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           test -n "$ANDROID_KEYSTORE_BASE64"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+      # P2P 的 AAR 每次只能引入一个 ABI（否则 gomobile Java 类重复），三个 ABI 分开编译。
       - name: Build signed preview APKs
         env:
           SIGNING_STORE_FILE: release.keystore
@@ -76,13 +83,17 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          flutter build apk --release --split-per-abi \
-            --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
-            --dart-define="APP_PREVIEW_VERSION=$VERSION"
           mkdir -p dist
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" \
-              "dist/FeiNiuMusic-v$VERSION-Android-$abi.apk"
+          for pair in arm64-v8a:android-arm64 armeabi-v7a:android-arm x86_64:android-x64; do
+            abi=${pair%%:*}
+            flutter build apk --release --split-per-abi --target-platform "${pair#*:}" \
+              --android-project-arg "p2pAndroidAbis=$abi" \
+              --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
+              --dart-define="APP_PREVIEW_VERSION=$VERSION"
+            apk="dist/FeiNiuMusic-v$VERSION-Android-$abi.apk"
+            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "$apk"
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/libgojni.so" >/dev/null \
+              || { echo "::error::P2P core is missing from $apk"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -113,10 +124,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - run: flutter precache --android
+      - name: Prepare P2P core (armeabi-v7a)
+        run: dart run tool/fetch_p2p_core.dart --target android --arch arm
       - name: Configure existing Android signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -134,6 +146,7 @@ jobs:
             --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
             --dart-define="APP_PREVIEW_VERSION=$VERSION" \
             --dart-define=TV_LITE=true \
+            --android-project-arg p2pAndroidAbis=armeabi-v7a \
             --android-project-arg applicationIdOverride=com.feiniu.music.tv \
             --android-project-arg appLabelOverride=飞牛音乐TV
           mkdir -p dist
@@ -165,15 +178,27 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - name: Build and package preview
         shell: pwsh
         run: |
+          dart run tool/fetch_p2p_core.dart --target windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter build windows --release --build-name $env:BUILD_NAME --build-number $env:BUILD_NUMBER "--dart-define=APP_PREVIEW_VERSION=$env:VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\package_windows.ps1 -Version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = Get-ChildItem build/installer/FeiNiuMusic-v*-Windows.zip | Select-Object -First 1
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            if (-not ($archive.Entries | Where-Object { $_.FullName -eq "fn-p2p.exe" })) {
+              throw "P2P helper fn-p2p.exe is missing from the Windows ZIP"
+            }
+          } finally {
+            $archive.Dispose()
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: preview-windows
@@ -197,11 +222,11 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - name: Build and package preview
         run: |
+          dart run tool/fetch_p2p_core.dart --target macos
           flutter build macos --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
             --dart-define="APP_PREVIEW_VERSION=$VERSION"
           mkdir -p dist
@@ -237,14 +262,17 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - name: Build and package preview
         run: |
+          dart run tool/fetch_p2p_core.dart --target linux
           flutter build linux --release --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
             --dart-define="APP_PREVIEW_VERSION=$VERSION"
           PACKAGE_NAME="FeiNiuMusic-v$VERSION-Linux-x64" bash scripts/package_linux.sh --no-build
+          tar -tzf "build/packages/FeiNiuMusic-v$VERSION-Linux-x64.tar.gz" \
+            | grep -Fx "FeiNiuMusic-v$VERSION-Linux-x64/fn-p2p" >/dev/null \
+            || { echo "::error::P2P helper fn-p2p is missing from the Linux package"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: preview-linux
@@ -268,8 +296,7 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      # 与上游 ci / build-release 一致不强制锁文件：Flutter 3.50.3 自带的 clock、test_api、
-      # vector_math 等版本与上游未更新的 pubspec.lock 不一致，强制会直接失败。
+      # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
       - name: Build unsigned iOS preview
         run: |

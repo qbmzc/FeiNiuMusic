@@ -53,13 +53,9 @@ class _PlaylistsPageState extends State<PlaylistsPage>
   late final _sortMode = createSignal('name');
   late final _ascending = createSignal(true);
   late final _loadingMore = createSignal(false);
-  late final _filteredPlaylists = createSignal<List<FeiNiuPlaylist>>([]);
   late final _gridColumns = createSignal(2);
   List<FeiNiuPlaylist> _allPlaylists = [];
   final ScrollController _scrollController = ScrollController();
-  final TextEditingController _searchController = TextEditingController();
-  String _searchQuery = '';
-  bool _searchVisible = false;
 
   static const int _pageSize = 100;
   int _currentPage = 1;
@@ -144,7 +140,6 @@ class _PlaylistsPageState extends State<PlaylistsPage>
   @override
   void dispose() {
     _scrollController.dispose();
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -301,7 +296,6 @@ class _PlaylistsPageState extends State<PlaylistsPage>
 
     if (_sortMode.value == 'custom') {
       _playlists.value = playlists;
-      _applySearch();
       return;
     }
 
@@ -322,18 +316,6 @@ class _PlaylistsPageState extends State<PlaylistsPage>
       _playlists.value = playlists.reversed.toList();
     } else {
       _playlists.value = playlists;
-    }
-    _applySearch();
-  }
-
-  void _applySearch() {
-    if (_searchQuery.isEmpty) {
-      _filteredPlaylists.value = _playlists.value;
-    } else {
-      final q = _searchQuery.toLowerCase();
-      _filteredPlaylists.value = _playlists.value.where((p) {
-        return p.name.toLowerCase().contains(q);
-      }).toList();
     }
   }
 
@@ -426,6 +408,39 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     await _load();
   }
 
+
+  Future<void> _refreshMissingTracks(FeiNiuPlaylist playlist) async {
+    if (!BackendMatchClient.instance.available) {
+      AppToast.show(context, '服务端增强不可达，无法刷新失效歌曲', type: ToastType.error);
+      return;
+    }
+    AppToast.show(context, '正在重新匹配失效歌曲…');
+    try {
+      final result = await BackendMatchClient.instance
+          .refreshMissingPlaylistTracks(playlist.guid);
+      if (!mounted) return;
+      final matched = result['matched'] ?? 0;
+      final ambiguous = result['ambiguous'] ?? 0;
+      final unmatched = result['unmatched'] ?? 0;
+      final cleaned = result['cleaned'] ?? 0;
+      final retained = result['retained'] ?? 0;
+      AppToast.show(
+        context,
+        '刷新完成：成功恢复 $matched 首'
+        '${cleaned > 0 ? '，清理占位歌曲 $cleaned 首' : ''}'
+        '${retained > 0 ? '，$retained 首因仍被其他数据引用而保留' : ''}'
+        '${ambiguous > 0 ? '，有 $ambiguous 首存在多个匹配项' : ''}'
+        '${unmatched > 0 ? '，$unmatched 首仍未找到' : ''}',
+        type: ToastType.success,
+      );
+      await _load(forceRefresh: true);
+    } catch (e) {
+      debugPrint('[PlaylistsPage] refresh missing tracks error: $e');
+      if (!mounted) return;
+      AppToast.show(context, '刷新失效歌曲失败：$e', type: ToastType.error);
+    }
+  }
+
   Future<void> _purgeInvalidTracks(FeiNiuPlaylist playlist) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -462,6 +477,14 @@ class _PlaylistsPageState extends State<PlaylistsPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               AppListTile(
+                leading: const Icon(Icons.refresh_rounded),
+                title: '刷新失效歌曲',
+                onTap: () {
+                  Navigator.of(context).pop();
+                  _refreshMissingTracks(playlist);
+                },
+              ),
+              AppListTile(
                 leading: const Icon(Icons.cleaning_services_rounded),
                 title: '清除无效歌曲',
                 onTap: () {
@@ -471,7 +494,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
               ),
               AppListTile(
                 leading: const Icon(Icons.edit_rounded),
-                title: '编辑',
+                title: '编辑歌单',
                 onTap: () {
                   Navigator.of(context).pop();
                   _renamePlaylist(playlist);
@@ -482,7 +505,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                   Icons.delete_outline_rounded,
                   color: Colors.red,
                 ),
-                title: '删除',
+                title: '删除歌单',
                 titleColor: Colors.red,
                 onTap: () {
                   Navigator.of(context).pop();
@@ -639,7 +662,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
           actions: [
             IconButton(
               tooltip: '导入歌单',
-              icon: const Icon(Icons.playlist_add_check_circle_outlined),
+              icon: const Icon(Icons.file_download_outlined),
               onPressed: _importPlaylist,
             ),
             IconButton(
@@ -648,19 +671,6 @@ class _PlaylistsPageState extends State<PlaylistsPage>
               onPressed: _createPlaylist,
             ),
             SortActionButton(onTap: _showSortSheet),
-            IconButton(
-              icon: Icon(_searchVisible ? Icons.search_off : Icons.search),
-              onPressed: () {
-                setState(() {
-                  _searchVisible = !_searchVisible;
-                  if (!_searchVisible) {
-                    _searchController.clear();
-                    _searchQuery = '';
-                    _applySearch();
-                  }
-                });
-              },
-            ),
             const SizedBox(width: 8),
           ],
         ),
@@ -675,50 +685,13 @@ class _PlaylistsPageState extends State<PlaylistsPage>
             : null,
         body: Column(
           children: [
-            if (_searchVisible)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                child: TextField(
-                  controller: _searchController,
-                  autofocus: true,
-                  onChanged: (v) {
-                    setState(() => _searchQuery = v);
-                    _applySearch();
-                  },
-                  decoration: InputDecoration(
-                    hintText: '搜索歌单...',
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() => _searchQuery = '');
-                              _applySearch();
-                            },
-                          )
-                        : null,
-                    filled: true,
-                    fillColor: Theme.of(context).appPanelColor,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    border: const OutlineInputBorder(
-                      borderRadius: BorderRadius.all(Radius.circular(20)),
-                      borderSide: BorderSide.none,
-                    ),
-                    isDense: true,
-                  ),
-                ),
-              ),
             Expanded(
               child: Watch.builder(
                 builder: (context) => RefreshIndicator(
                   onRefresh: _load,
                   child: _loading.value
                       ? const Center(child: CircularProgressIndicator())
-                      : _filteredPlaylists.value.isEmpty
+                      : _playlists.value.isEmpty
                       ? ListView(
                           physics: const AlwaysScrollableScrollPhysics(),
                           children: const [
@@ -731,7 +704,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                           physics: const AlwaysScrollableScrollPhysics(),
                           slivers: [
                             const SliverToBoxAdapter(
-                              child: SizedBox(height: 8),
+                              child: SizedBox(height: 2),
                             ),
                             SliverPadding(
                               padding: AppLayoutSettings.tvMode.value
@@ -749,7 +722,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                                 delegate: SliverChildBuilderDelegate(
                                   (context, index) {
                                     if (index >=
-                                        _filteredPlaylists.value.length) {
+                                        _playlists.value.length) {
                                       return const Center(
                                         child: Padding(
                                           padding: EdgeInsets.all(8),
@@ -763,7 +736,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                                         ),
                                       );
                                     }
-                                    final p = _filteredPlaylists.value[index];
+                                    final p = _playlists.value[index];
                                     return InkWell(
                                       key: ValueKey(p.guid),
                                       borderRadius: BorderRadius.circular(16),
@@ -784,7 +757,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                                         padding: const EdgeInsets.all(4),
                                         child: LayoutBuilder(
                                           builder: (context, constraints) {
-                                            const gapAfterArtwork = 8.0;
+                                            const gapAfterArtwork = 10.0;
                                             const titleStyle = TextStyle(
                                               fontSize: 15,
                                               fontWeight: FontWeight.w700,
@@ -793,38 +766,35 @@ class _PlaylistsPageState extends State<PlaylistsPage>
 
                                             return Column(
                                               crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
+                                                  CrossAxisAlignment.center,
                                               children: [
-                                                Expanded(
-                                                  child: LayoutBuilder(
-                                                    builder: (context, box) {
-                                                      final size = box.maxWidth
-                                                          .clamp(
+                                                LayoutBuilder(
+                                                  builder: (context, box) {
+                                                    final size = box.maxWidth
+                                                        .clamp(
+                                                          0.0,
+                                                          box.maxHeight.clamp(
                                                             0.0,
-                                                            box.maxHeight.clamp(
-                                                              0.0,
-                                                              double.infinity,
-                                                            ),
-                                                          );
-                                                      if (size <= 0) {
-                                                        return const SizedBox.shrink();
-                                                      }
-                                                      return Align(
-                                                        alignment:
-                                                            Alignment.topLeft,
-                                                        child: _PlaylistCover(
-                                                          coverId: p.coverId,
-                                                          updatedAt:
-                                                              p.updatedAt,
-                                                          size: size,
-                                                          borderRadius: 16,
-                                                          playlistName: p.name,
-                                                          placeholder:
-                                                              const SizedBox.shrink(),
-                                                        ),
-                                                      );
-                                                    },
-                                                  ),
+                                                            double.infinity,
+                                                          ),
+                                                        );
+                                                    if (size <= 0) {
+                                                      return const SizedBox.shrink();
+                                                    }
+                                                    return Align(
+                                                      alignment:
+                                                          Alignment.topLeft,
+                                                      child: _PlaylistCover(
+                                                        coverId: p.coverId,
+                                                        updatedAt: p.updatedAt,
+                                                        size: size,
+                                                        borderRadius: 16,
+                                                        playlistName: p.name,
+                                                        placeholder:
+                                                            const SizedBox.shrink(),
+                                                      ),
+                                                    );
+                                                  },
                                                 ),
                                                 const SizedBox(
                                                   height: gapAfterArtwork,
@@ -844,7 +814,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                                     );
                                   },
                                   childCount:
-                                      _filteredPlaylists.value.length +
+                                      _playlists.value.length +
                                       (_loadingMore.value ? 1 : 0),
                                 ),
                                 gridDelegate: TvLayout.gridDelegate(
@@ -965,13 +935,13 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
   final FeiNiuPlaylistService _service = FeiNiuPlaylistService.instance;
   final FeiNiuTrackService _trackService = FeiNiuTrackService.instance;
 
+  late String _detailPlaylistName = widget.playlistName;
   late final _loading = createSignal(true);
   late final _loadingMore = createSignal(false);
   late final _songs = createSignal<List<SongEntity>>([]);
   late final _originalSongs = createSignal<List<SongEntity>>([]);
   late final _playlist = createSignal<FeiNiuPlaylist?>(null);
   late final _showCovers = createSignal(true);
-  late final _isSequentialPlay = createSignal(false);
   late final _multiSelect = createSignal(false);
   late final _selectedIds = createSignal<Set<String>>({});
   late final _sortKey = createSignal('default');
@@ -1091,6 +1061,32 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
     return full;
   }
 
+  Future<void> _editDetailPlaylist() async {
+    final playlist = _playlist.value;
+    if (playlist == null) return;
+    String? coverId = playlist.coverId;
+    await _showPlaylistNameDialog(
+      context,
+      title: '编辑歌单',
+      initial: playlist.name,
+      confirmText: '保存',
+      fallbackName: null,
+      initialCoverId: playlist.coverId,
+      onCoverUploaded: (id) => coverId = id,
+      onSubmit: (name) async {
+        await _service.editPlaylist(
+          guid: playlist.guid,
+          name: name,
+          coverId: coverId,
+        );
+        if (!mounted) return;
+        setState(() => _detailPlaylistName = name);
+        AppToast.show(context, '已保存');
+        await _load();
+      },
+    );
+  }
+
   Future<void> _load() async {
     _loading.value = true;
     try {
@@ -1193,11 +1189,6 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
     _selectedIds.value = {};
   }
 
-  void _togglePlayMode() {
-    _isSequentialPlay.value = !_isSequentialPlay.value;
-    AppToast.show(context, _isSequentialPlay.value ? '已切换为顺序播放' : '已切换为随机播放');
-  }
-
   Future<void> _removeSong(SongEntity song) async {
     try {
       await _service.removeTrack(widget.playlistId, song.id);
@@ -1245,47 +1236,31 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
           if (_multiSelect.value) _toggleMultiSelect();
         },
         appBar: AppTopBar(
-          title: widget.playlistName,
+          title: '',
           centerTitle: true,
           backgroundColor: Colors.transparent,
           elevation: 0,
+          actions: [
+            if (_playlist.value != null)
+              IconButton(
+                tooltip: '编辑',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: _editDetailPlaylist,
+              ),
+            const SizedBox(width: 12),
+          ],
         ),
         body: Watch.builder(
           builder: (context) {
             final canReorder =
                 _multiSelect.value && _sortKey.value == 'default';
-            // 全选按已加载歌曲数判断（未加载的无法选中）；
-            // 头部播放计数用歌单真实总数（服务端 total），分页时仍显示完整数量。
+            // 全选按已加载歌曲数判断（未加载的无法选中）。
             final totalCount = _songs.value.length;
             final selectedCount = _selectedIds.value.length;
             final isAllSelected = totalCount > 0 && selectedCount == totalCount;
-            final playbackTotal = _total > totalCount ? _total : totalCount;
             final bottomInset =
                 MediaQuery.of(context).padding.bottom +
                 (_multiSelect.value ? 160 : 80);
-            final listHeader = MediaListHeader(
-              multiSelect: _multiSelect.value,
-              isAllSelected: isAllSelected,
-              selectedCount: selectedCount,
-              totalCount: totalCount,
-              playbackCount: playbackTotal,
-              isSequentialPlay: _isSequentialPlay.value,
-              onToggleSelectAll: _toggleSelectAll,
-              onPlay: () async {
-                if (_songs.value.isEmpty) return;
-                // 按队列上限拉满整个歌单再播放（顺序或随机）
-                final full = await _fetchFilledSongs();
-                final queue = List<SongEntity>.from(full);
-                if (!_isSequentialPlay.value) {
-                  queue.shuffle();
-                }
-                await player.playQueue(queue, 0);
-              },
-              onConfigurePlay: () {},
-              onTogglePlayMode: _togglePlayMode,
-              onSort: _showSortSheet,
-              onToggleMultiSelect: _toggleMultiSelect,
-            );
             final Widget? loadMore = _hasMore && _total > 0
                 ? Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
@@ -1293,7 +1268,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
                       children: [
                         LoadMoreCountText(
                           text:
-                              '已加载 ${_songs.value.length} / 共 $_total 首',
+                              '已加载 ${_songs.value.length} 首 · 点击加载更多',
                           style: TextStyle(
                             color: Theme.of(
                               context,
@@ -1306,16 +1281,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
                     ),
                   )
                 : null;
-            // 多选时操作行固定在顶部（全选要随时够得着）；平时头部和操作行随列表滚动。
-            final leading = _multiSelect.value ? 0 : 1;
+            // 头部、播放操作和歌曲列表工具栏始终保留，方便随时退出多选。
+            final leading = 1;
             return _loading.value
                 ? const Center(child: CircularProgressIndicator())
                 : _songs.value.isEmpty
                 ? const Center(child: Text('歌单为空'))
                 : Column(
                     children: [
-                      if (_multiSelect.value) listHeader,
-                      if (_multiSelect.value && loadMore != null) loadMore,
                       Expanded(
                         child: ListView.builder(
                           controller: _scrollController,
@@ -1334,7 +1307,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
                                       child: _PlaylistCover(
                                         coverId: _playlist.value?.coverId,
                                         updatedAt: _playlist.value?.updatedAt,
-                                        size: 120,
+                                        size: 160,
                                         borderRadius: 12,
                                         playlistName: widget.playlistName,
                                         placeholder: Container(
@@ -1350,9 +1323,49 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
                                       ),
                                     ),
                                     title: widget.playlistName,
-                                    meta: '$playbackTotal 首',
                                   ),
-                                  listHeader,
+                                  if (!_multiSelect.value)
+                                    LibraryPlaybackActions(
+                                      enabled: _songs.value.isNotEmpty,
+                                      onPlay: () async {
+                                        final queue = await _fetchFilledSongs();
+                                        await player.playQueue(queue, 0);
+                                      },
+                                      onShuffle: () async {
+                                        final queue = await _fetchFilledSongs();
+                                        queue.shuffle();
+                                        await player.playQueue(queue, 0);
+                                      },
+                                    ),
+                                  const Divider(
+                                    height: 1,
+                                    thickness: 0.5,
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '歌曲',
+                                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                        MediaListHeader(
+                                          compact: true,
+                                          multiSelect: _multiSelect.value,
+                                          isAllSelected: isAllSelected,
+                                          selectedCount: selectedCount,
+                                          totalCount: totalCount,
+                                          onToggleSelectAll: _toggleSelectAll,
+                                          onSort: _showSortSheet,
+                                          onToggleMultiSelect: _toggleMultiSelect,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                   ?loadMore,
                                 ],
                               );
@@ -2074,9 +2087,11 @@ Future<void> _showPlaylistNameDialog(
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
     builder: (sheetContext) {
+      // 直接跟随系统键盘 inset 更新位置，避免 AnimatedPadding 在键盘逐帧变化时
+      // 再启动一层补间动画，造成弹窗跟随滞后。
       return Padding(
         padding: EdgeInsets.only(
-          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
         ),
         child: _PlaylistNameDialog(
           title: title,
@@ -2492,7 +2507,6 @@ class _PlaylistNameDialogState extends State<_PlaylistNameDialog> {
           const SizedBox(height: 16),
           TextField(
             controller: _controller,
-            autofocus: true,
             decoration: const InputDecoration(
               hintText: '歌单名称',
               border: OutlineInputBorder(),

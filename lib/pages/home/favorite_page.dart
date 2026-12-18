@@ -425,25 +425,10 @@ class _FavoritePageState extends State<FavoritePage>
                             _scaffoldKey.currentState?.openDrawer(),
                       )),
           actions: isMultiSelecting
-              ? [
-                  SelectAllButton(
-                    isAllSelected: selectedCount == multiSelectSongs.length,
-                    selectedCount: selectedCount,
-                    totalCount: multiSelectSongs.length,
-                    onTap: toggleSelectAll,
-                  ),
-                  MultiSelectToggleButton(
-                    enabled: true,
-                    onTap: exitMultiSelect,
-                  ),
-                ]
+              ? const []
               : [
-                  MultiSelectToggleButton(
-                    enabled: false,
-                    onTap: toggleMultiSelect,
-                  ),
-                  SortActionButton(onTap: _showSortSheet),
                   IconButton(
+                    tooltip: _searchVisible ? '关闭搜索' : '搜索收藏',
                     icon: Icon(
                       _searchVisible ? Icons.search_off : Icons.search,
                     ),
@@ -462,6 +447,48 @@ class _FavoritePageState extends State<FavoritePage>
         ),
         body: Column(
           children: [
+            LibraryDetailHeader(
+              artwork: Container(
+                width: 160,
+                height: 160,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFFF8A9A),
+                      Color(0xFFE84D78),
+                      Color(0xFFB83268),
+                    ],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFE84D78).withValues(alpha: 0.24),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(
+                    Icons.favorite_rounded,
+                    size: 84,
+                    color: Colors.white,
+                    shadows: [
+                      Shadow(
+                        color: Color(0x553D1024),
+                        blurRadius: 18,
+                        offset: Offset(0, 5),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              title: '我喜欢的音乐',
+              meta: '收藏每一首喜欢的旋律',
+              topPadding: 12,
+            ),
             if (_searchVisible)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -527,35 +554,56 @@ class _FavoritePageState extends State<FavoritePage>
 
                   return Column(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      LibraryPlaybackActions(
+                        enabled: songs.isNotEmpty,
+                        onPlay: () async {
+                          await _player.playQueueFilledToLimit(
+                            songs,
+                            0,
+                            fetchMore: _searchQuery.isNotEmpty
+                                ? null
+                                : _fetchFavoritePage,
+                          );
+                        },
+                        onShuffle: _playShuffleFilled,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
                         child: Row(
                           children: [
-                            InkWell(
-                              borderRadius: BorderRadius.circular(16),
-                              onTap: () => _playShuffleFilled(),
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Icon(
-                                  Icons.shuffle_rounded,
-                                  size: 18,
-                                  color: scheme.primary,
+                            Expanded(
+                              child: Text(
+                                '歌曲',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
                                 ),
                               ),
                             ),
-                            LoadMoreCountText(
-                              text: '共 ${_allSongs.value.length} 首',
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 13,
+                            if (_hasMore && _total > 0)
+                              LoadMoreCountText(
+                                text: '加载更多',
+                                style: TextStyle(
+                                  color: scheme.primary,
+                                  fontSize: 12,
+                                ),
+                                onTap: _showLoadMoreDialog,
                               ),
-                              onTap: (_hasMore && _total > 0)
-                                  ? _showLoadMoreDialog
-                                  : null,
+                            MediaListHeader(
+                              compact: true,
+                              multiSelect: isMultiSelecting,
+                              isAllSelected: selectedCount ==
+                                      multiSelectSongs.length &&
+                                  multiSelectSongs.isNotEmpty,
+                              selectedCount: selectedCount,
+                              totalCount: multiSelectSongs.length,
+                              onToggleSelectAll: toggleSelectAll,
+                              onSort: _showSortSheet,
+                              onToggleMultiSelect: toggleMultiSelect,
                             ),
                           ],
                         ),
                       ),
+                      const Divider(height: 1, thickness: 0.5),
                       Expanded(
                         child: RefreshIndicator(
                           onRefresh: () => _load(forceRefresh: true),
