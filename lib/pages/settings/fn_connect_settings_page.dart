@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/services/external_url_service.dart';
+import '../../app/services/fn_auto_reconnect_service.dart';
 import '../../app/services/feiniu/api_client.dart';
 import '../../app/services/feiniu/fn_connection_probe_service.dart';
 import '../../app/services/feiniu/fn_models.dart';
@@ -27,7 +28,6 @@ class FnConnectSettingsPage extends StatefulWidget {
 class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
   bool _probing = false;
   bool _probingP2p = false;
-  bool _refreshingP2p = false;
   Timer? _p2pStatusTimer;
 
   /// 已展开不可用连接的分组
@@ -38,8 +38,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
     super.initState();
     _p2pStatusTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       final state = P2pConnectService.instance.state.value;
-      if (!_refreshingP2p &&
-          const {'connecting', 'connected', 'reconnecting'}.contains(state)) {
+      if (const {'connecting', 'connected', 'reconnecting'}.contains(state)) {
         unawaited(
           P2pConnectService.instance.refreshStatus().then<void>((_) {}),
         );
@@ -58,6 +57,9 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
   @override
   void dispose() {
     _p2pStatusTimer?.cancel();
+    // P2P 是 FN Connect 页面级诊断连接：页面打开期间保留，离开页面时统一释放。
+    FnConnectionProbeService.instance.cancel();
+    unawaited(P2pConnectService.instance.stop(preserveDiagnostics: true));
     super.dispose();
   }
 
@@ -77,6 +79,19 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
       }
     });
 
+    final autoReconnect = FnAutoReconnectService.instance;
+    autoReconnect.beginForegroundProbe();
+    FnConnectionProbeService.instance.cancel();
+    if (!manualP2p) {
+      final existing = AppFnConnectionSettings.currentCandidateResults.value ??
+          <ProbeCandidateResult>[];
+      AppFnConnectionSettings.currentCandidateResults.value =
+          overrideOrder == null
+              ? <ProbeCandidateResult>[]
+              : existing
+                  .where((candidate) => !overrideOrder.contains(candidate.group))
+                  .toList();
+    }
     try {
       await AppFnConnectionSettings.ensureLoaded();
       if (!mounted) return;
@@ -98,7 +113,35 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
         order: overrideOrder,
         forceDisabledGroups: forceDisabledGroups,
         forceP2p: forceP2p,
-        manual: manualP2p,
+        manual: true,
+        preserveP2pConnection: true,
+        onCandidateCompleted: (candidate) {
+          if (!mounted) return;
+          final current =
+              AppFnConnectionSettings.currentCandidateResults.value ??
+                  <ProbeCandidateResult>[];
+          final next = [
+            for (final item in current)
+              if (item.address != candidate.address) item,
+            candidate,
+          ];
+          AppFnConnectionSettings.currentCandidateResults.value = next;
+        },
+        onRouteSelected: (route) async {
+          // 手动 P2P 按钮只验证并维持 P2P 隧道，不应抢占当前 IPv6/IPv4 业务线路。
+          if (manualP2p || !mounted) return;
+          await FeiNiuApiClient.instance.setBaseUrl(route.serverUrl);
+          FeiNiuApiClient.instance.setRelayMode(route.isRelay);
+          await AppFnConnectionSettings.saveProbeResult(
+            fnId: fnId,
+            url: route.serverUrl,
+            method: route.probeMethod,
+            isRelay: route.isRelay,
+            isP2p: route.isP2p,
+            fallbackUrl: route.fallbackUrl,
+            fallbackIsRelay: route.fallbackIsRelay,
+          );
+        },
       );
 
       if (!mounted) return;
@@ -120,9 +163,22 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
         results: result.candidates,
         currentAddress: currentAddress,
       );
-      if (selected != null) {
-        await FeiNiuApiClient.instance.setBaseUrl(selected.address);
-        FeiNiuApiClient.instance.setRelayMode(selected.isRelay);
+      if (selected != null && manualP2p) {
+        // 手动 P2P 探测只建立页面级隧道，业务 API 继续使用原线路。
+        AppToast.show(
+          context,
+          selected.group == ProbeCandidateGroup.p2p
+              ? 'P2P 已建立，当前业务线路保持不变'
+              : 'P2P 探测完成',
+          type: ToastType.success,
+        );
+      } else if (selected != null) {
+        // 最优候选可能已在探测过程中即时应用；此处补齐完整诊断结果，
+        // 仅当地址确实不同才再次切换，避免重复重建 API 客户端。
+        if (FeiNiuApiClient.instance.baseUrl != selected.address) {
+          await FeiNiuApiClient.instance.setBaseUrl(selected.address);
+          FeiNiuApiClient.instance.setRelayMode(selected.isRelay);
+        }
         await AppFnConnectionSettings.saveProbeResult(
           fnId: fnId,
           url: selected.address,
@@ -153,6 +209,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
         type: ToastType.error,
       );
     } finally {
+      autoReconnect.endForegroundProbe();
       if (mounted) {
         setState(() {
           if (manualP2p) {
@@ -197,38 +254,11 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
     }
   }
 
-  Future<void> _refreshP2pStatus() async {
-    if (_refreshingP2p) return;
-    setState(() => _refreshingP2p = true);
-    final service = P2pConnectService.instance;
-    try {
-      final status = await service.refreshStatus(force: true);
-      if (!mounted) return;
-      final message = status?.connected == true
-          ? '状态已更新：P2P 直连已建立'
-          : status?.stage == 'reconnecting'
-          ? '状态已更新：正在尝试有限次数的重连'
-          : status?.stage == 'failed' || service.state.value == 'failed'
-          ? '状态已更新：本轮探测已停止，可手动重试'
-          : status?.stage == 'connecting' || service.state.value == 'connecting'
-          ? '状态已更新：P2P 仍在连接中'
-          : status == null &&
-                (service.diagnostics.value.error?.isNotEmpty ?? false)
-          ? '刷新状态失败：${service.diagnostics.value.error}'
-          : '当前没有活动的 P2P 会话；需要时点“手动探测 P2P”';
-      AppToast.show(context, message);
-    } catch (error) {
-      if (mounted) AppToast.show(context, '刷新 P2P 状态失败：$error');
-    } finally {
-      if (mounted) setState(() => _refreshingP2p = false);
-    }
-  }
-
   Future<void> _copyP2pLogs(List<P2pRuntimeEvent> events) async {
     final text = events.reversed
         .map(
           (event) =>
-              '${event.localTimeText}  ${_p2pStageLabel(event.stage)}\n${event.message}',
+              '${event.localTimeText}  ${_p2pStageLabel(event.stage)}\n${_p2pEventMessage(event)}',
         )
         .join('\n\n');
     if (text.isEmpty) return;
@@ -273,10 +303,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                 : theme.colorScheme.onSurfaceVariant;
             final localUrl = connected ? (service.localUrl ?? status.url) : null;
             final events = status.events.reversed.take(20).toList();
-            final actionButtonStyle = OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(44),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-            );
+            final isProbeRunning = _probingP2p || _probing;
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -288,9 +315,6 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                     color: color,
                   ),
                   title: Text(title),
-                  subtitle: Text(
-                    '单次最多 ${kFnP2pConnectTimeout.inSeconds} 秒；自动失败 ${P2pConnectService.maxAutomaticAttemptsPerFnId} 次后暂停；断线最多自动重连 ${P2pConnectService.maxReconnectAttemptsAfterConnect} 次',
-                  ),
                 ),
                 if (localUrl != null)
                   _P2pInfoLine(
@@ -331,7 +355,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: SelectableText(
-                              '${event.localTimeText}  ${_p2pStageLabel(event.stage)}\n${event.message}',
+                              '${event.localTimeText}  ${_p2pStageLabel(event.stage)}\n${_p2pEventMessage(event)}',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -346,9 +370,21 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          style: actionButtonStyle,
-                          onPressed: _probing || _probingP2p
-                              ? null
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 12,
+                            ),
+                            foregroundColor: isProbeRunning
+                                ? theme.colorScheme.error
+                                : null,
+                            side: isProbeRunning
+                                ? BorderSide(color: theme.colorScheme.error)
+                                : null,
+                          ),
+                          onPressed: isProbeRunning
+                              ? () => FnConnectionProbeService.instance.cancel()
                               : () => _startFullProbe(
                                   overrideOrder: const [
                                     ProbeCandidateGroup.p2p,
@@ -357,29 +393,10 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                                   forceP2p: true,
                                   manualP2p: true,
                                 ),
-                          icon: _probingP2p
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
+                          icon: isProbeRunning
+                              ? const Icon(Icons.stop_rounded, size: 18)
                               : const Icon(Icons.radar_rounded, size: 18),
-                          label: Text(_probingP2p ? '正在探测 P2P...' : '手动探测 P2P'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: actionButtonStyle,
-                          onPressed: _refreshingP2p ? null : _refreshP2pStatus,
-                          icon: _refreshingP2p
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('刷新状态'),
+                          label: Text(isProbeRunning ? '停止探测' : '手动探测 P2P'),
                         ),
                       ),
                     ],
@@ -391,6 +408,13 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
         ),
       ],
     );
+  }
+
+  String _p2pEventMessage(P2pRuntimeEvent event) {
+    if (event.stage != 'hole_ok') return event.message;
+    return event.message
+        .replaceAll('UDP 打洞成功', 'UDP 打洞阶段完成')
+        .replaceAll('UDP打洞成功', 'UDP 打洞阶段完成');
   }
 
   String _p2pStageLabel(String stage) => switch (stage) {
@@ -408,7 +432,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
     'sid_timeout' => '打洞超时',
     'sid_send_error' => '发送探测包失败',
     'tnh1_receive' => '收到对端握手',
-    'hole_ok' => 'UDP 打洞成功',
+    'hole_ok' => 'UDP 打洞阶段完成（等待 P2P 直连）',
     'peer_quic' => '建立 P2P QUIC 直连',
     'peer_http' => '验证 NAS 数据通道',
     'reconnecting' => '重连',
@@ -417,11 +441,12 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
 
   /// 根据当前实际连接地址区分五种连接类型。
   String _connectionTypeLabel(String address) {
-    if (AppFnConnectionSettings.lastIsRelay) return '中继';
+    // P2P 本地代理可能沿用中继作为回退线路；显示类型必须以实际传输方式为准。
     if (AppFnConnectionSettings.lastIsP2p ||
         P2pConnectService.instance.ownsUrl(address)) {
       return 'P2P';
     }
+    if (AppFnConnectionSettings.lastIsRelay) return '中继';
     final host = Uri.tryParse(address)?.host ?? '';
     final ip = InternetAddress.tryParse(host);
     if (ip?.type == InternetAddressType.IPv6) return 'IPv6';
@@ -673,7 +698,7 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                   return SwitchListTile(
                     secondary: const Icon(Icons.lan_rounded),
                     title: const Text('允许局域网访问 P2P 代理'),
-                    subtitle: const Text('开启后P2P端口监听所有网卡（0.0.0.0），局域网设备可通过本机 IP和端口访问；重新连接 P2P 后生效。'),
+                    subtitle: const Text('开启后P2P端口监听所有网卡，局域网设备可通过本机IP和端口访问；重新连接后生效。'),
                     value: allowLanAccess,
                     onChanged: AppFnConnectionSettings.setP2pAllowLanAccess,
                   );
@@ -714,23 +739,29 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
                                 ),
                                 shape: BoxShape.circle,
                               ),
-                              child: Icon(
-                                Icons.radar_rounded,
-                                size: 24,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
+                              child: (_probing || _probingP2p)
+                                  ? const _ProbeRadarLoadingIcon()
+                                  : Icon(
+                                      Icons.radar_rounded,
+                                      size: 24,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              '尚未开始探测',
+                              (_probing || _probingP2p) ? '正在探测中' : '尚未开始探测',
                               style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
+                                color: (_probing || _probingP2p)
+                                    ? theme.colorScheme.primary
+                                    : theme.colorScheme.onSurfaceVariant,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '点击下方按钮开始全量探测',
+                              (_probing || _probingP2p)
+                                  ? '正在检测可用连接，请稍候'
+                                  : '点击下方按钮开始全量探测',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant
                                     .withValues(alpha: 0.75),
@@ -849,24 +880,32 @@ class _FnConnectSettingsPageState extends State<FnConnectSettingsPage> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _probing || _probingP2p ? null : _startFullProbe,
-              icon: _probing
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.refresh_rounded),
-              label: Text(_probing ? '正在探测中...' : '重新探测'),
+              onPressed: _probing
+                  ? () => FnConnectionProbeService.instance.cancel()
+                  : _probingP2p
+                  ? null
+                  : _startFullProbe,
+              icon: SizedBox(
+                width: 18,
+                height: 18,
+                child: Center(
+                  child: _probing
+                      ? const Icon(Icons.stop_rounded, size: 18)
+                      : const Icon(Icons.refresh_rounded, size: 18),
+                ),
+              ),
+              label: Text(_probing ? '停止探测' : '重新探测'),
               style: FilledButton.styleFrom(
+                foregroundColor: _probing ? Colors.white : null,
+                backgroundColor: _probing
+                    ? theme.colorScheme.error
+                    : null,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
+
             ),
           ),
           const SizedBox(height: 16),
@@ -1052,6 +1091,39 @@ class _P2pInfoLine extends StatelessWidget {
 }
 
 /// 展开/折叠不可用连接的切换行
+class _ProbeRadarLoadingIcon extends StatefulWidget {
+  const _ProbeRadarLoadingIcon();
+
+  @override
+  State<_ProbeRadarLoadingIcon> createState() => _ProbeRadarLoadingIconState();
+}
+
+class _ProbeRadarLoadingIconState extends State<_ProbeRadarLoadingIcon>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RotationTransition(
+      turns: _controller,
+      child: Icon(
+        Icons.radar_rounded,
+        size: 24,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+}
+
 class _UnreachableToggle extends StatelessWidget {
   final int count;
   final bool expanded;

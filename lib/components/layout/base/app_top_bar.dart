@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../app/router/app_router.dart';
+import '../../../app/services/debug_log_service.dart';
 import '../../../app/services/feiniu/fn_connection_probe_service.dart';
 import '../../../app/services/feiniu/fn_models.dart';
 import '../../../app/state/settings_fn_state.dart';
@@ -143,6 +144,7 @@ class _ConnectionTypeAction extends StatefulWidget {
 class _ConnectionTypeActionState extends State<_ConnectionTypeAction>
     with SingleTickerProviderStateMixin {
   late final AnimationController _wifiController;
+  String? _lastLoggedConnectionState;
 
   @override
   void initState() {
@@ -167,19 +169,55 @@ class _ConnectionTypeActionState extends State<_ConnectionTypeAction>
     return ValueListenableBuilder<bool>(
       valueListenable: AppFnConnectionSettings.serverConnected,
       builder: (context, connected, _) {
-        return ValueListenableBuilder<bool>(
-          valueListenable: FnConnectionProbeService.instance.isProbing,
-          builder: (context, probing, _) {
+        return ValueListenableBuilder<int>(
+          valueListenable: AppFnConnectionSettings.connectionStateRevision,
+          builder: (context, _, __) {
+            return ValueListenableBuilder<bool>(
+              valueListenable: FnConnectionProbeService.instance.isProbing,
+              builder: (context, probing, _) {
+            // FNID 连接尚未确认成功时，即使当前探测阶段已结束、正在等待
+            // 自动重试，也继续显示连接中，不能提前显示未连接或旧线路。
+            final connecting = !probing && !connected && isFnId;
             final group = _currentConnectionGroup();
+            final revision = AppFnConnectionSettings.connectionStateRevision.value;
+            final currentUrl = AppFnConnectionSettings.currentConnectionUrl.value;
+            final currentMethod = AppFnConnectionSettings.currentConnectionMethod.value;
+            final diagnosticState = '$connected|$probing|$connecting|$isFnId|$revision|'
+                '${group.name}|$currentUrl|$currentMethod|'
+                '${AppFnConnectionSettings.lastIsP2p}|'
+                '${AppFnConnectionSettings.lastIsRelay}';
+            if (_lastLoggedConnectionState != diagnosticState) {
+              _lastLoggedConnectionState = diagnosticState;
+              final diagnostic = '[ConnectionUI][${DateTime.now().toIso8601String()}] '
+                  'connected=$connected probing=$probing connecting=$connecting '
+                  'fnId=$isFnId revision=$revision group=${group.name} '
+                  'url=$currentUrl method=$currentMethod '
+                  'lastP2p=${AppFnConnectionSettings.lastIsP2p} '
+                  'lastRelay=${AppFnConnectionSettings.lastIsRelay}';
+              debugPrint(diagnostic);
+              DebugLogService.instance.add(diagnostic);
+            }
 
             final Color statusColor;
             final String label;
             final String tooltip;
             final IconData statusIcon;
-            if (probing && !connected) {
+            if (probing) {
+              // 多条线路并发探测，不展示单一线路名称。
+              statusColor = colors.tertiary;
+              label = '探测中';
+              tooltip = '正在并发探测可用线路';
+              statusIcon = Icons.radar_rounded;
+            } else if (connecting) {
               statusColor = colors.primary;
-              label = '连接中';
-              tooltip = '正在探测服务器连接';
+              label = switch (group) {
+                ProbeCandidateGroup.relay => '正在连接中继',
+                ProbeCandidateGroup.p2p => '正在连接P2P',
+                ProbeCandidateGroup.publicIPv6 => '正在连接IPv6',
+                ProbeCandidateGroup.publicIPv4 => '正在连接公网',
+                ProbeCandidateGroup.internal => '正在连接局域网',
+              };
+              tooltip = label;
               statusIcon = Icons.wifi_tethering_rounded;
             } else if (!connected) {
               statusColor = colors.error;
@@ -216,7 +254,7 @@ class _ConnectionTypeActionState extends State<_ConnectionTypeAction>
               }
             }
 
-            final icon = probing && !connected
+            final icon = (probing || connecting)
                 ? AnimatedBuilder(
                     animation: _wifiController,
                     builder: (context, _) => Transform.rotate(
@@ -273,6 +311,8 @@ class _ConnectionTypeActionState extends State<_ConnectionTypeAction>
                   ),
                 ),
               ),
+            );
+              },
             );
           },
         );

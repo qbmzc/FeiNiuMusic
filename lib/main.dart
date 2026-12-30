@@ -5,7 +5,6 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/app.dart';
@@ -17,6 +16,8 @@ import 'app/services/debug_log_service.dart';
 import 'app/services/desktop_tray_service.dart';
 import 'app/services/fn_auto_reconnect_service.dart';
 import 'app/services/island_lyric_service.dart';
+import 'app/services/floating_lyrics_service.dart';
+import 'app/services/high_refresh_rate_service.dart';
 import 'app/services/macos_status_bar_service.dart';
 import 'app/services/macos_app_exit_service.dart';
 import 'app/services/player/media_kit_bootstrap.dart';
@@ -32,6 +33,7 @@ import 'app/services/feiniu/account_store.dart';
 import 'app/services/feiniu/api_client.dart';
 import 'app/services/feiniu/auth_service.dart';
 import 'app/services/feiniu/fn_connection_probe_service.dart';
+import 'app/services/feiniu/fn_models.dart';
 import 'app/services/song_match/match_source_state.dart';
 import 'app/state/settings_island_lyric.dart';
 import 'app/state/settings_lyric_companion.dart';
@@ -121,7 +123,8 @@ Future<void> main(List<String> args) async {
   // flutter_displaymode 仅 Android 实现；Windows/桌面端跳过（无高刷概念）。
   // 流畅模式跳过：低端设备切到高刷显示模式只会加重负载。
   if (!isTvDevice && Platform.isAndroid && !streamlined) {
-    await FlutterDisplayMode.setHighRefreshRate();
+    // 不能 await：媒体服务先启动时没有 Activity，设置会失败，不得影响启动。
+    HighRefreshRateService.instance.start();
   }
   // 先加载设置：确保持久化的「TV 模式」手动开关已就位，再合并检测结果。
   // 必须放在 syncTvMode() 之前，否则重启后已开启的开关读不进来，
@@ -212,6 +215,10 @@ Future<void> main(List<String> args) async {
   if (Platform.isAndroid && !kTvLite) {
     IslandLyricService.start();
   }
+  // Android 系统级悬浮歌词：独立于桌面歌词与通知歌词。
+  if (Platform.isAndroid && !kTvLite) {
+    FloatingLyricsService.start();
+  }
   // 数据源匹配设置 + 服务端增强（FnMusicEnhance）设置：启动时加载。
   await MatchSettings.ensureLoaded();
   await MatchSourceState.instance.ensureLoaded();
@@ -244,6 +251,12 @@ Future<void> main(List<String> args) async {
   }
   // 初始化自动重连服务（监听网络变化 + API 失败）
   FnAutoReconnectService.instance.init();
+  // 启动时不要把持久化的上次线路当作本次已连接线路；后台预热成功后再恢复状态。
+  if (AuthService.instance.isLoggedIn.value &&
+      (AppFnConnectionSettings.lastFnId ?? '').isNotEmpty &&
+      AppFnConnectionSettings.cachedConnection != null) {
+    AppFnConnectionSettings.serverConnected.value = false;
+  }
   // 迁移歌曲缓存到系统标准缓存目录后，启动时顺手清理旧版 app-support 目录中的
   // 缓存（仅首次运行执行一次，见 StreamCacheService.cleanupLegacyDirOnce）。
   unawaited(StreamCacheService.instance.cleanupLegacyDirOnce());
@@ -309,19 +322,73 @@ void _warmupConnection() {
   final cache = AppFnConnectionSettings.cachedConnection;
   if (cache == null) return;
 
+  String? lastUpgradeUrl;
+
+  // 缓存命中后 P2P 在后台独立探测；成功时必须有回调应用新线路，
+  // 否则启动预热只会验证缓存，P2P 即使建连成功也无法切换当前 API。
+  Future<void> applyUpgradeRoute(ConnectionProbeResult route) async {
+    final currentBase = FeiNiuApiClient.instance.baseUrl;
+    if (AppFnConnectionSettings.lastFnId != fnId ||
+        (currentBase != cache.url && currentBase != lastUpgradeUrl)) {
+      return;
+    }
+    bool shouldApply() =>
+        AppFnConnectionSettings.lastFnId == fnId &&
+        (FeiNiuApiClient.instance.baseUrl == currentBase ||
+            FeiNiuApiClient.instance.baseUrl == route.serverUrl);
+
+    await AppFnConnectionSettings.saveProbeResult(
+      fnId: fnId,
+      url: route.serverUrl,
+      method: route.probeMethod,
+      isRelay: route.isRelay,
+      isP2p: route.isP2p,
+      fallbackUrl: route.fallbackUrl,
+      fallbackIsRelay: route.fallbackIsRelay,
+      shouldApply: shouldApply,
+    );
+    if (!shouldApply()) return;
+    if (FeiNiuApiClient.instance.baseUrl != route.serverUrl) {
+      await FeiNiuApiClient.instance.setBaseUrl(route.serverUrl);
+    }
+    if (!shouldApply()) return;
+    FeiNiuApiClient.instance.setRelayMode(route.isRelay);
+    final prefs = await SharedPreferences.getInstance();
+    if (!shouldApply()) return;
+    await prefs.setBool(
+      'feiniu_relay_mode',
+      route.isP2p ? route.fallbackIsRelay : route.isRelay,
+    );
+    if (!shouldApply()) return;
+    lastUpgradeUrl = route.serverUrl;
+    await AccountStore.instance.syncActiveAccountConnection(
+      shouldApply: shouldApply,
+    );
+    debugPrint(
+      '[FnProbe] 启动预热后台线路已升级: url=${route.serverUrl}, p2p=${route.isP2p}',
+    );
+  }
+
   // fire-and-forget：不 await，不抛异常到顶层
   FnConnectionProbeService.instance
       .probeSmart(
         cachedUrl: cache.url,
         cachedIsRelay: cache.isRelay,
         fnId: fnId,
+        onRouteSelected: (route) async {
+          if (route.serverUrl == cache.url) return;
+          await applyUpgradeRoute(route);
+        },
+        onUpgradeRouteSelected: applyUpgradeRoute,
       )
       .then((result) async {
-        // 缓存验证成功且 URL 没变，不做任何事
-        if (result.serverUrl == cache.url) return;
+        // 缓存验证成功且 URL 没变：线路已通过探测，无需切换；
+        // 但探测不等于 API 连接确认，成功状态由 API 响应监听器更新。
+        if (result.serverUrl == cache.url ||
+            lastUpgradeUrl == result.serverUrl) return;
 
         // 缓存失效且探测到了新 URL → 静默更新
-        AppFnConnectionSettings.saveProbeResult(
+        await AppFnConnectionSettings.saveProbeResult(
           fnId: fnId,
           url: result.serverUrl,
           method: result.probeMethod,
@@ -329,7 +396,7 @@ void _warmupConnection() {
         );
         final currentBase = FeiNiuApiClient.instance.baseUrl;
         if (currentBase != result.serverUrl) {
-          FeiNiuApiClient.instance.setBaseUrl(result.serverUrl);
+          await FeiNiuApiClient.instance.setBaseUrl(result.serverUrl);
         }
         FeiNiuApiClient.instance.setRelayMode(result.isRelay);
         // 把探测得到的连接信息回写当前账号，保持账号列表与连接一致

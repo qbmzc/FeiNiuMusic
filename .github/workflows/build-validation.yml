@@ -14,8 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 与上游 build-release / ci 一致：Flutter 3.47.9 stable。
+  # 与上游 build-release / ci 一致：Android/iOS/Linux 用 3.47.9 stable，
+  # Windows/macOS 用 3.51.0-0.3.pre（c9a3037309），修复多 Engine 的 ANGLE 崩溃和 macOS Intel 闪屏。
   FLUTTER_VERSION: 3.47.9
+  FLUTTER_DESKTOP_VERSION: c9a3037309
   PUB_HOSTED_URL: https://pub.flutter-io.cn
   # tool/fetch_p2p_core.dart 用它访问 GitHub API，避免匿名请求被限流。
   GITHUB_TOKEN: ${{ github.token }}
@@ -175,8 +177,8 @@ jobs:
           git config --global core.symlinks false
       - uses: subosito/flutter-action@v2.24.0
         with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: master
+          flutter-version: ${{ env.FLUTTER_DESKTOP_VERSION }}
           cache: true
       # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get
@@ -219,8 +221,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2.24.0
         with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: master
+          flutter-version: ${{ env.FLUTTER_DESKTOP_VERSION }}
           cache: true
       # 与上游 ci / build-release 一致，不强制锁文件。
       - run: flutter pub get

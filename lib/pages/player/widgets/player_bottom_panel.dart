@@ -9,8 +9,10 @@ import '../../../app/router/app_page_route.dart';
 import '../../../app/services/lyrics/lyrics_service.dart';
 import '../../../app/services/player_service.dart';
 import '../../../app/state/settings_state.dart';
+import '../../../app/state/settings_layout_state.dart';
 import '../../../app/state/song_state.dart';
 import '../../../components/common/artwork_widget.dart';
+import '../../../components/focus/tv_focusable.dart';
 import '../../../components/common/labeled_slider.dart';
 import '../../../components/common/playing_bars.dart';
 import '../../../components/feedback/app_toast.dart';
@@ -21,6 +23,7 @@ import 'player_audio_spec.dart';
 import 'player_background.dart';
 import 'player_seek_track.dart';
 import 'player_typography.dart';
+import '../../settings/equalizer_settings_page.dart';
 
 class PlayerBottomPanel extends StatelessWidget {
   final PlayerService player;
@@ -164,12 +167,10 @@ class _MiniLyricsPreviewState extends State<_MiniLyricsPreview>
             ? CrossAxisAlignment.end
             : CrossAxisAlignment.center;
 
-        return Column(
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
-              child: Padding(
+        final lyricTapTarget = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: SizedBox(
                   height: previewHeight,
@@ -237,7 +238,17 @@ class _MiniLyricsPreviewState extends State<_MiniLyricsPreview>
                   ),
                 ),
               ),
-            ),
+        );
+        return Column(
+          children: [
+            if (AppLayoutSettings.tvMode.value)
+              TvFocusable(
+                borderRadius: BorderRadius.circular(12),
+                onActivate: widget.onTap,
+                child: lyricTapTarget,
+              )
+            else
+              lyricTapTarget,
             const SizedBox(height: 8),
           ],
         );
@@ -502,6 +513,7 @@ class BottomActions extends StatelessWidget {
             PlayerBottomActionSettings.showSleepTimer,
             PlayerBottomActionSettings.showPlaylist,
             PlayerBottomActionSettings.showMore,
+            PlayerBottomActionSettings.showEqualizer,
             PlayerBottomActionSettings.actionOrder,
           ]),
           builder: (context, _) {
@@ -547,6 +559,23 @@ class BottomActions extends StatelessWidget {
                     );
                   }
                   break;
+                case 'equalizer':
+                  if (PlayerBottomActionSettings.showEqualizer.value) {
+                    actions.add(
+                      IconButton(
+                        tooltip: '均衡器',
+                        icon: Icon(Icons.equalizer_rounded, color: iconColor),
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            buildAppPageRoute(
+                              (_) => const EqualizerSettingsPage(),
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  }
+                  break;
                 case 'playlist':
                   if (PlayerBottomActionSettings.showPlaylist.value) {
                     actions.add(
@@ -572,12 +601,20 @@ class BottomActions extends StatelessWidget {
             if (actions.isEmpty) {
               return const SizedBox.shrink();
             }
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: actions,
-              ),
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                // 车机/平板横屏会将播放页缩放为左右分栏；底栏增加均衡器后
+                // 五个 48px 操作按钮在窄列中会超出约几个像素。窄列收紧外边距，
+                // 保留每个按钮完整的 48px 触控区域。
+                final horizontalPadding = constraints.maxWidth < 300 ? 12.0 : 20.0;
+                return Padding(
+                  padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: actions,
+                  ),
+                );
+              },
             );
           },
         );
@@ -1096,22 +1133,98 @@ class _PlayerPlaylistSheetState extends State<PlayerPlaylistSheet> {
                                 }
                                 final song = queue[index];
                                 final isCurrent = index == currentIndex;
-                                return RepaintBoundary(
-                                  key: ValueKey('${song.id}_$index'),
-                                  child: _QueueItem(
-                                    song: song,
-                                    index: index,
-                                    isCurrent: isCurrent,
-                                    playing: playing,
-                                    canDelete: !roamActive,
-                                    canReorder: mode != PlaybackMode.shuffle,
-                                    accent: scheme.primary,
-                                    textColor: textColor,
-                                    secondaryTextColor: secondaryTextColor,
-                                    onTap: () =>
-                                        widget.player.skipToIndex(index),
-                                    onRemove: () =>
-                                        widget.player.removeFromQueue(index),
+                                return TvContextMenuAction(
+                                  key: ValueKey('${song.id}_${index}'),
+                                  onInvoke: () {
+                                    showModalBottomSheet<void>(
+                                      context: context,
+                                      backgroundColor: Colors.transparent,
+                                      builder: (sheetContext) => SafeArea(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            ListTile(
+                                              autofocus: true,
+                                              leading: const Icon(
+                                                Icons.info_outline_rounded,
+                                              ),
+                                              title: const Text('歌曲详情'),
+                                              onTap: () {
+                                                Navigator.pop(sheetContext);
+                                                showModalBottomSheet<void>(
+                                                  context: context,
+                                                  backgroundColor:
+                                                      Colors.transparent,
+                                                  isScrollControlled: true,
+                                                  builder: (_) =>
+                                                      SongDetailSheet(song: song),
+                                                );
+                                              },
+                                            ),
+                                            if (mode != PlaybackMode.shuffle &&
+                                                index > 0)
+                                              ListTile(
+                                                leading: const Icon(
+                                                  Icons.arrow_upward_rounded,
+                                                ),
+                                                title: const Text('上移'),
+                                                onTap: () {
+                                                  Navigator.pop(sheetContext);
+                                                  widget.player.reorderQueue(
+                                                    index,
+                                                    index - 1,
+                                                  );
+                                                },
+                                              ),
+                                            if (mode != PlaybackMode.shuffle &&
+                                                index < total - 1)
+                                              ListTile(
+                                                leading: const Icon(
+                                                  Icons.arrow_downward_rounded,
+                                                ),
+                                                title: const Text('下移'),
+                                                onTap: () {
+                                                  Navigator.pop(sheetContext);
+                                                  widget.player.reorderQueue(
+                                                    index,
+                                                    index + 1,
+                                                  );
+                                                },
+                                              ),
+                                            if (!roamActive)
+                                              ListTile(
+                                                leading: const Icon(
+                                                  Icons.remove_circle_outline,
+                                                ),
+                                                title: const Text('从队列移除'),
+                                                onTap: () {
+                                                  Navigator.pop(sheetContext);
+                                                  widget.player.removeFromQueue(
+                                                    index,
+                                                  );
+                                                },
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  child: RepaintBoundary(
+                                    child: _QueueItem(
+                                      song: song,
+                                      index: index,
+                                      isCurrent: isCurrent,
+                                      playing: playing,
+                                      canDelete: !roamActive,
+                                      canReorder: mode != PlaybackMode.shuffle,
+                                      accent: scheme.primary,
+                                      textColor: textColor,
+                                      secondaryTextColor: secondaryTextColor,
+                                      onTap: () =>
+                                          widget.player.skipToIndex(index),
+                                      onRemove: () =>
+                                          widget.player.removeFromQueue(index),
+                                    ),
                                   ),
                                 );
                               },

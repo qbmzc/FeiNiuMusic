@@ -28,6 +28,7 @@ import '../../app/utils/image_crop_helper.dart';
 import '../../app/utils/primary_tab_refresh_mixin.dart';
 import '../../app/theme/app_styles.dart';
 import '../../components/index.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../library/library_detail_pages.dart';
 import '../songs/song_detail_sheet.dart';
 
@@ -76,11 +77,12 @@ class _PlaylistsPageState extends State<PlaylistsPage>
         _ => 0.88,
       };
     }
-    if (cols == 2) return 0.76;
-    if (cols == 3) return 0.65;
-    if (cols == 5) return 0.52;
-    if (cols == 6) return 0.5;
-    return 0.57;
+    if (cols == 2) return 0.86;
+    if (cols == 3) return 0.80;
+    if (cols == 4) return 0.75;
+    if (cols == 5) return 0.70;
+    if (cols == 6) return 0.67;
+    return 0.75;
   }
 
   /// 平板/Windows 大屏下按可用宽度自适应列数（手机端仍用用户手动选择）。
@@ -477,6 +479,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               AppListTile(
+                autofocus: true,
                 leading: const Icon(Icons.refresh_rounded),
                 title: '刷新失效歌曲',
                 onTap: () {
@@ -906,6 +909,9 @@ class _PlaylistCover extends StatelessWidget {
         memCacheWidth: memoryCacheSize,
         memCacheHeight: memoryCacheSize,
         fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        useOldImageOnUrlChange: true,
         placeholder: (context, url) =>
             SizedBox(width: size, height: size, child: placeholder),
         errorWidget: (context, url, error) =>
@@ -1952,6 +1958,9 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
                                   memCacheWidth: 40,
                                   memCacheHeight: 40,
                                   fit: BoxFit.cover,
+                                  fadeInDuration: Duration.zero,
+                                  fadeOutDuration: Duration.zero,
+                                  useOldImageOnUrlChange: true,
                                   errorWidget: (_, _, _) => Icon(
                                     Icons.queue_music_rounded,
                                     color: Theme.of(
@@ -2044,6 +2053,9 @@ Future<bool> showAddToPlaylistDialog(
                                 memCacheWidth: 40,
                                 memCacheHeight: 40,
                                 fit: BoxFit.cover,
+                                fadeInDuration: Duration.zero,
+                                fadeOutDuration: Duration.zero,
+                                useOldImageOnUrlChange: true,
                                 errorWidget: (_, _, _) => Icon(
                                   Icons.queue_music,
                                   color: Theme.of(context).colorScheme.primary,
@@ -2458,9 +2470,13 @@ class _PlaylistNameDialogState extends State<_PlaylistNameDialog> {
         children: [
           // 封面选择：默认随机封面（占位图），点击从本地相册选择并裁剪上传
           Center(
-            child: GestureDetector(
-              onTap: _pickCover,
-              child: Container(
+            child: TvFocusable(
+              enabled: AppLayoutSettings.tvMode.value,
+              borderRadius: BorderRadius.circular(16),
+              onActivate: _pickCover,
+              child: GestureDetector(
+                onTap: _pickCover,
+                child: Container(
                 width: 96,
                 height: 96,
                 decoration: BoxDecoration(
@@ -2483,6 +2499,9 @@ class _PlaylistNameDialogState extends State<_PlaylistNameDialog> {
                             ),
                             httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
                             fit: BoxFit.cover,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            useOldImageOnUrlChange: true,
                             errorWidget: (_, _, _) => _coverPlaceholder(),
                           ),
                           const Positioned(
@@ -2501,12 +2520,14 @@ class _PlaylistNameDialogState extends State<_PlaylistNameDialog> {
                         ],
                       )
                     : _coverPlaceholder(),
+                ),
               ),
             ),
           ),
           const SizedBox(height: 16),
           TextField(
             controller: _controller,
+            autofocus: AppLayoutSettings.tvMode.value,
             decoration: const InputDecoration(
               hintText: '歌单名称',
               border: OutlineInputBorder(),

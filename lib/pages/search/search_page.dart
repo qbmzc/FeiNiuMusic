@@ -12,6 +12,8 @@ import '../../app/services/player_service.dart';
 import '../../app/state/song_state.dart';
 import '../../app/theme/app_styles.dart';
 import '../../components/index.dart';
+import '../../app/state/settings_layout_state.dart';
+import '../../components/focus/tv_focusable.dart';
 import '../library/library_detail_pages.dart';
 import '../songs/song_detail_sheet.dart';
 
@@ -392,23 +394,25 @@ class _SearchPageState extends State<SearchPage> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   _buildCategoryChip(
                     SearchCategory.all,
                     '全部',
                     Icons.apps_rounded,
                   ),
+                  const SizedBox(width: 8),
                   _buildCategoryChip(
                     SearchCategory.song,
                     '歌曲',
                     Icons.music_note_rounded,
                   ),
+                  const SizedBox(width: 8),
                   _buildCategoryChip(
                     SearchCategory.album,
                     '专辑',
                     Icons.album_rounded,
                   ),
+                  const SizedBox(width: 8),
                   _buildCategoryChip(
                     SearchCategory.artist,
                     '歌手',
@@ -437,17 +441,21 @@ class _SearchPageState extends State<SearchPage> {
         ? colors.onPrimaryContainer
         : colors.onSurfaceVariant;
 
-    return Padding(
-      padding: EdgeInsets.zero,
-      child: Material(
-        color: selected
-            ? colors.primaryContainer
-            : theme.appPanelColor.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
+    return TvFocusable(
+      enabled: AppLayoutSettings.tvMode.value,
+      borderRadius: BorderRadius.circular(16),
+      onActivate: () => _openCategory(category),
+      child: Padding(
+        padding: EdgeInsets.zero,
+        child: Material(
+          color: selected
+              ? colors.primaryContainer
+              : theme.appPanelColor.withValues(alpha: 0.72),
           borderRadius: BorderRadius.circular(16),
-          onTap: () => _openCategory(category),
-          child: AnimatedContainer(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _openCategory(category),
+            child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
@@ -482,6 +490,7 @@ class _SearchPageState extends State<SearchPage> {
                   Icon(Icons.check_rounded, size: 14, color: colors.primary),
                 ],
               ],
+            ),
             ),
           ),
         ),
@@ -549,30 +558,39 @@ class _SearchPageState extends State<SearchPage> {
                   .map((entry) {
                 final i = entry.key;
                 final song = entry.value;
-                return ListTile(
-                  leading: ArtworkWidget(song: song, size: 48, borderRadius: 6),
-                  title: Text(
-                    song.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                void showSongDetail() {
+                  showModalBottomSheet<void>(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    isScrollControlled: true,
+                    builder: (_) => SongDetailSheet(
+                      song: song,
+                      onUpdated: (_) => _runSearch(),
+                    ),
+                  );
+                }
+
+                return TvContextMenuAction(
+                  onInvoke: showSongDetail,
+                  child: ListTile(
+                    leading: ArtworkWidget(
+                      song: song,
+                      size: 48,
+                      borderRadius: 6,
+                    ),
+                    title: Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      _artistNames(song.artist),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => _playSong(i),
+                    onLongPress: showSongDetail,
                   ),
-                  subtitle: Text(
-                    _artistNames(song.artist),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: () => _playSong(i),
-                  onLongPress: () {
-                    showModalBottomSheet<void>(
-                      context: context,
-                      backgroundColor: Colors.transparent,
-                      isScrollControlled: true,
-                      builder: (_) => SongDetailSheet(
-                        song: song,
-                        onUpdated: (_) => _runSearch(),
-                      ),
-                    );
-                  },
                 );
               }).toList(),
               if (_category == SearchCategory.all && _songTotal > 5)
@@ -603,6 +621,7 @@ class _SearchPageState extends State<SearchPage> {
                     ? _api.coverUrl(
                         album.coverId!,
                         size: FeiNiuApiClient.coverRequestSize,
+                        updatedAt: album.updatedAt,
                       )
                     : null;
                 return ListTile(
@@ -617,6 +636,9 @@ class _SearchPageState extends State<SearchPage> {
                             memCacheWidth: listCoverCacheSize,
                             memCacheHeight: listCoverCacheSize,
                             fit: BoxFit.cover,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            useOldImageOnUrlChange: true,
                             errorWidget: (_, _, _) => _albumPlaceholder(theme),
                           ),
                         )
@@ -667,29 +689,28 @@ class _SearchPageState extends State<SearchPage> {
                     ? _api.coverUrl(
                         artist.coverId!,
                         size: FeiNiuApiClient.coverRequestSize,
+                        updatedAt: artist.updatedAt,
                       )
                     : null;
                 return ListTile(
-                  leading: CircleAvatar(
-                    radius: 24,
-                    backgroundImage: coverUrl != null
-                        ? ResizeImage.resizeIfNeeded(
-                            listCoverCacheSize,
-                            listCoverCacheSize,
-                            CachedNetworkImageProvider(
-                              coverUrl,
-                              headers: FeiNiuApiClient.imageAuthHeaders(),
-                            ),
-                          )
-                        : null,
-                    child: coverUrl == null
-                        ? Text(
-                            artist.name.isNotEmpty
-                                ? artist.name.characters.first
-                                : '?',
-                          )
-                        : null,
-                  ),
+                  leading: coverUrl != null
+                      ? ClipOval(
+                          child: CachedNetworkImage(
+                            imageUrl: coverUrl,
+                            httpHeaders: FeiNiuApiClient.imageAuthHeaders(),
+                            width: 48,
+                            height: 48,
+                            memCacheWidth: listCoverCacheSize,
+                            memCacheHeight: listCoverCacheSize,
+                            fit: BoxFit.cover,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            useOldImageOnUrlChange: true,
+                            placeholder: (_, _) => CircleAvatar(radius: 24, child: Text(artist.name.isNotEmpty ? artist.name.characters.first : '?')),
+                            errorWidget: (_, _, _) => CircleAvatar(radius: 24, child: Text(artist.name.isNotEmpty ? artist.name.characters.first : '?')),
+                          ),
+                        )
+                      : CircleAvatar(radius: 24, child: Text(artist.name.isNotEmpty ? artist.name.characters.first : '?')),
                   title: Text(
                     artist.name,
                     maxLines: 1,
